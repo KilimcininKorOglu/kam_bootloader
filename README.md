@@ -82,24 +82,24 @@ make run-aa64
 (SeaBIOS/OVMF on x64, EDK2 virt on aa64) and assert serial output;
 `shot_boot` additionally screenshots the display and asserts GOP pixels.
 
-| Target(s) | What is covered |
-|---|---|
-| `test-bios` | MBR, stage2 long-mode entry, E820 map, ELF kernel |
-| `unittest` | Host tests: SHA-256 vectors, ELF prepare/commit, config parsing, ISO probe, plus `mkesp`/`imgcheck`/`isoinfo` image audits |
-| `check-msvc` | clang-cl compile check on x64 + aa64 sources |
-| `test-x64`, `test-aa64` | Default boot reaches the test kernel |
-| `test-chain-x64`, `test-chain-aa64` | `.EFI` chainload via LoadImage/StartImage |
-| `test-iso-x64`, `test-iso-aa64` | ISO9660 + El Torito probe |
-| `test-config-x64`, `test-config-aa64` | `KAM.INI` labels, timeout, default entry |
-| `test-win-x64` | Windows layout detection |
-| `test-linux-x64`, `test-linux-aa64` | bzImage direct boot |
-| `test-gop-x64`, `test-gop-aa64` | GOP header art, resolution line, pixel asserts |
-| `test-cd-bios`, `test-cd-efi` | El Torito CD boot, BIOS and UEFI |
-| `test-usb-bios`, `test-usb-efi` | USB stick image boot, BIOS and UEFI |
-| `test-multivol-x64` | Boot entries from a second disk |
-| `test-parts-x64` | Boot entries from a data partition |
-| `test-pwd-x64`, `test-pwd-aa64` | Correct password boots |
-| `test-pwddeny-x64`, `test-pwddeny-aa64` | Wrong password is denied |
+| Target(s)                               | What is covered                                                                                                            |
+|-----------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `test-bios`                             | MBR, stage2 long-mode entry, E820 map, ELF kernel                                                                          |
+| `unittest`                              | Host tests: SHA-256 vectors, ELF prepare/commit, config parsing, ISO probe, plus `mkesp`/`imgcheck`/`isoinfo` image audits |
+| `check-msvc`                            | clang-cl compile check on x64 + aa64 sources                                                                               |
+| `test-x64`, `test-aa64`                 | Default boot reaches the test kernel                                                                                       |
+| `test-chain-x64`, `test-chain-aa64`     | `.EFI` chainload via LoadImage/StartImage                                                                                  |
+| `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito probe                                                                                                  |
+| `test-config-x64`, `test-config-aa64`   | `KAM.INI` labels, timeout, default entry                                                                                   |
+| `test-win-x64`                          | Windows layout detection                                                                                                   |
+| `test-linux-x64`, `test-linux-aa64`     | bzImage direct boot                                                                                                        |
+| `test-gop-x64`, `test-gop-aa64`         | GOP header art, resolution line, pixel asserts                                                                             |
+| `test-cd-bios`, `test-cd-efi`           | El Torito CD boot, BIOS and UEFI                                                                                           |
+| `test-usb-bios`, `test-usb-efi`         | USB stick image boot, BIOS and UEFI                                                                                        |
+| `test-multivol-x64`                     | Boot entries from a second disk                                                                                            |
+| `test-parts-x64`                        | Boot entries from a data partition                                                                                         |
+| `test-pwd-x64`, `test-pwd-aa64`         | Correct password boots                                                                                                     |
+| `test-pwddeny-x64`, `test-pwddeny-aa64` | Wrong password is denied                                                                                                   |
 
 ## Configuration (`KAM/KAM.INI`)
 

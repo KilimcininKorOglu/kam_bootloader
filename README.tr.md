@@ -89,24 +89,24 @@ gerçek firmware'i başlatır (x64'te SeaBIOS/OVMF, aa64'te EDK2 virt) ve
 seri çıktıyı doğrular; `shot_boot` ayrıca ekran görüntüsü alıp GOP
 piksellerini doğrular.
 
-| Hedef(ler) | Kapsam |
-|---|---|
-| `test-bios` | MBR, stage2 uzun kip girişi, E820 haritası, ELF çekirdek |
-| `unittest` | Host testleri: SHA-256 vektörleri, ELF prepare/commit, yapılandırma ayrıştırma, ISO denetimi; ayrıca `mkesp`/`imgcheck`/`isoinfo` imaj denetimleri |
-| `check-msvc` | x64 + aa64 kaynakları için clang-cl derleme denetimi |
-| `test-x64`, `test-aa64` | Varsayılan açılış test çekirdeğine ulaşır |
-| `test-chain-x64`, `test-chain-aa64` | LoadImage/StartImage ile `.EFI` chainload |
-| `test-iso-x64`, `test-iso-aa64` | ISO9660 + El Torito denetimi |
-| `test-config-x64`, `test-config-aa64` | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi |
-| `test-win-x64` | Windows yerleşim tespiti |
-| `test-linux-x64`, `test-linux-aa64` | Doğrudan bzImage başlatma |
-| `test-gop-x64`, `test-gop-aa64` | GOP başlık resmi, çözünürlük satırı, piksel doğrulama |
-| `test-cd-bios`, `test-cd-efi` | El Torito CD açılışı, BIOS ve UEFI |
-| `test-usb-bios`, `test-usb-efi` | USB bellek imajı açılışı, BIOS ve UEFI |
-| `test-multivol-x64` | İkinci diskten açılış girdileri |
-| `test-parts-x64` | Veri bölümünden açılış girdileri |
-| `test-pwd-x64`, `test-pwd-aa64` | Doğru parola açılır |
-| `test-pwddeny-x64`, `test-pwddeny-aa64` | Yanlış parola reddedilir |
+| Hedef(ler)                              | Kapsam                                                                                                                                             |
+|-----------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| `test-bios`                             | MBR, stage2 uzun kip girişi, E820 haritası, ELF çekirdek                                                                                           |
+| `unittest`                              | Host testleri: SHA-256 vektörleri, ELF prepare/commit, yapılandırma ayrıştırma, ISO denetimi; ayrıca `mkesp`/`imgcheck`/`isoinfo` imaj denetimleri |
+| `check-msvc`                            | x64 + aa64 kaynakları için clang-cl derleme denetimi                                                                                               |
+| `test-x64`, `test-aa64`                 | Varsayılan açılış test çekirdeğine ulaşır                                                                                                          |
+| `test-chain-x64`, `test-chain-aa64`     | LoadImage/StartImage ile `.EFI` chainload                                                                                                          |
+| `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito denetimi                                                                                                                       |
+| `test-config-x64`, `test-config-aa64`   | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                |
+| `test-win-x64`                          | Windows yerleşim tespiti                                                                                                                           |
+| `test-linux-x64`, `test-linux-aa64`     | Doğrudan bzImage başlatma                                                                                                                          |
+| `test-gop-x64`, `test-gop-aa64`         | GOP başlık resmi, çözünürlük satırı, piksel doğrulama                                                                                              |
+| `test-cd-bios`, `test-cd-efi`           | El Torito CD açılışı, BIOS ve UEFI                                                                                                                 |
+| `test-usb-bios`, `test-usb-efi`         | USB bellek imajı açılışı, BIOS ve UEFI                                                                                                             |
+| `test-multivol-x64`                     | İkinci diskten açılış girdileri                                                                                                                    |
+| `test-parts-x64`                        | Veri bölümünden açılış girdileri                                                                                                                   |
+| `test-pwd-x64`, `test-pwd-aa64`         | Doğru parola açılır                                                                                                                                |
+| `test-pwddeny-x64`, `test-pwddeny-aa64` | Yanlış parola reddedilir                                                                                                                           |
 
 ## Yapılandırma (`KAM/KAM.INI`)
 
