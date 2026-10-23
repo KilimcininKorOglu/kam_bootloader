@@ -53,7 +53,7 @@ $(BUILD)/mbr.bin: src/bios/mbr.asm
 	@mkdir -p $(BUILD)
 	nasm -f bin $< -o $@
 	@sz=$$(wc -c < $@); test "$$sz" -eq 512 || (echo "MBR must be 512 bytes: $$sz"; exit 1)
-	@tail -c 2 $@ | od -An -tx1 | grep -q "55  aa" || (echo "MBR signature missing"; exit 1)
+	@test "$$(tail -c 2 $@ | od -An -tx1 | tr -d ' \n')" = "55aa" || (echo "MBR signature missing"; exit 1)
 
 # Compiler present, code sane? (no linking needed)
 check-uefi:
