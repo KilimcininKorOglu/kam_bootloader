@@ -20,6 +20,7 @@ KEY=$STATE_DIR/kam.key
 CERT=$STATE_DIR/kam.crt
 CER=$STATE_DIR/kam.cer
 SAVED_MBR=$STATE_DIR/mbr.before
+SAVED_STAGE2=$STATE_DIR/stage2.kam
 CMDLINE=/etc/kernel/cmdline
 MARK='# Written by kam-install. Changes get lost at the next kernel update.'
 SB_VAR=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
@@ -312,13 +313,17 @@ read_sectors() { # DISK SECTOR COUNT FILE
     [ "$(wc -c <"$4")" = $(($3 * 512)) ] || die "/dev/$1 cannot be read"
 }
 
-clear_sectors() { # DISK SECTOR COUNT
+clear_sectors() { # DISK SECTOR COUNT FILE: only when they still hold FILE
+    [ -f "$4" ] || return 0
+    read_sectors "$1" "$2" "$3" "$TMP/old"
+    cmp -s -n "$(wc -c <"$4")" "$4" "$TMP/old" || return 0
     dd if=/dev/zero of="/dev/$1" bs=512 seek="$2" count="$3" \
         conv=notrunc,fsync 2>/dev/null
 }
 
-same_code() { # FILE FILE: the boot code, without the partition table
-    cmp -s -n $MBR_CODE "$1" "$2"
+bios_active() { # DISK: the boot sector is one of KAM, of any version
+    read_sectors "$1" 0 1 "$TMP/now"
+    grep -q 'KAM BIOS MBR' "$TMP/now"
 }
 
 write_mbr() { # DISK FILE-WITH-CODE: keeps the disk signature and the table
@@ -328,9 +333,8 @@ write_mbr() { # DISK FILE-WITH-CODE: keeps the disk signature and the table
 }
 
 save_mbr() { # DISK
-    read_sectors "$1" 0 1 "$TMP/now"
-    if [ -f "$STATE_DIR/mbr.kam" ] && same_code "$TMP/now" "$STATE_DIR/mbr.kam"; then
-        return 0 # KAM is there already, the copy is from before
+    if bios_active "$1" && [ -f "$SAVED_MBR" ]; then
+        return 0 # the copy is from before KAM
     fi
     copy "$TMP/now" "$SAVED_MBR"
 }
@@ -357,47 +361,35 @@ install_bios() {
     write_config /boot/KAM
     save_mbr "$b_disk"
     b_old=$(get stage2) b_old_count=$(get stage2_count)
+    [ "$(saved_disk)" = "$b_disk" ] || b_old=
+    [ ! -f "$SAVED_STAGE2" ] || cp "$SAVED_STAGE2" "$TMP/stage2.old"
     write_sectors "$TMP/stage2" "$b_disk" "$b_at"
     # From here on uninstall knows what to take away.
+    copy "$TMP/stage2" "$SAVED_STAGE2"
     put mode bios
-    put disk_id "$(disk_id "$b_disk")"
+    put boot_uuid "$BOOT_UUID"
     put stage2 "$b_at"
     put stage2_count "$b_count"
-    copy "$TMP/mbr.kam" "$STATE_DIR/mbr.kam"
     write_mbr "$b_disk" "$TMP/mbr.kam"
-    [ -z "$b_old" ] || clear_sectors "$b_disk" "$b_old" "$b_old_count"
+    [ -z "$b_old" ] ||
+        clear_sectors "$b_disk" "$b_old" "$b_old_count" "$TMP/stage2.old"
     say "KAM starts from /dev/$b_disk. The boot sector from before is in $SAVED_MBR"
 }
 
-disk_id() { # DISK: stays the same when the name of the disk changes
-    blkid -p -o value -s PTUUID "/dev/$1"
-}
-
-saved_disk() { # the disk that KAM was installed on
-    s_id=$(get disk_id)
-    for s_dir in /sys/block/*; do
-        s_disk=${s_dir##*/}
-        case $s_disk in loop* | ram* | zram* | sr*) continue ;; esac
-        if [ "$(disk_id "$s_disk" 2>/dev/null)" = "$s_id" ]; then
-            echo "$s_disk"
-            return 0
-        fi
-    done
-    return 1
-}
-
-bios_active() { # DISK
-    read_sectors "$1" 0 1 "$TMP/now"
-    [ -f "$STATE_DIR/mbr.kam" ] && same_code "$TMP/now" "$STATE_DIR/mbr.kam"
+saved_disk() { # the disk that KAM was installed on, the one with /boot
+    s_part=/dev/disk/by-uuid/$(get boot_uuid)
+    [ ! -b "$s_part" ] || disk_of "$(basename "$(readlink -f "$s_part")")"
 }
 
 uninstall_bios() {
-    u_disk=$(saved_disk) || die "the disk that KAM was installed on is missing"
+    u_disk=$(saved_disk)
+    [ -n "$u_disk" ] || die "the disk that KAM was installed on is missing"
     if bios_active "$u_disk"; then
         [ "$(wc -c <"$SAVED_MBR")" = 512 ] || die "$SAVED_MBR is damaged"
         write_mbr "$u_disk" "$SAVED_MBR"
         say "the boot sector from before is back on /dev/$u_disk"
-        clear_sectors "$u_disk" "$(get stage2)" "$(get stage2_count)"
+        clear_sectors "$u_disk" "$(get stage2)" "$(get stage2_count)" \
+            "$SAVED_STAGE2"
     else
         say "another boot loader is in the boot sector of /dev/$u_disk, it stays"
     fi
@@ -591,7 +583,8 @@ do_status() {
     }
     say "installed for $MODE"
     if [ "$MODE" = bios ]; then
-        s_disk=$(saved_disk) || die "the disk that KAM was installed on is missing"
+        s_disk=$(saved_disk)
+        [ -n "$s_disk" ] || die "the disk that KAM was installed on is missing"
         if bios_active "$s_disk"; then
             say "KAM starts from /dev/$s_disk"
         else
