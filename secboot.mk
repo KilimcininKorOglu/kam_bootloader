@@ -39,16 +39,23 @@ $(BUILD)/sb_test.crt:
 	  -subj "/CN=KAM throwaway test key" -keyout $(BUILD)/sb_test.key -out $@
 
 .PRECIOUS: $(BUILD)/sb_%.signed
-$(BUILD)/sb_%.signed: $(BUILD)/% $(SB_CERT)
+$(BUILD)/sb_%.signed: $(BUILD)/% $(BUILD)/sb_cert.id
 	@rm -f $@
 	osslsigncode sign -h sha256 -certs $(SB_CERT) -key $(SB_KEY) -in $< -out $@
 
 # MokManager takes only lower-case .cer names on some firmware.
 SB_CER := kam-secure-boot.cer
-$(BUILD)/$(SB_CER): $(SB_CERT)
+$(BUILD)/$(SB_CER): $(BUILD)/sb_cert.id
 	openssl x509 -in $(SB_CERT) -outform DER -out $@
 
 # What every Secure Boot volume holds: $(call sb_files,x64,X64)
+# Changes only when another certificate comes: file times do not tell that
+# build/ still holds files signed with the key of the build before.
+$(BUILD)/sb_cert.id: $(SB_CERT) FORCE
+	@openssl x509 -in $(SB_CERT) -noout -fingerprint -sha256 > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+FORCE:
+
 sb_files = --$(1) $(SHIM)/shim$(1).efi.dualsigned \
 	  --extra $(BUILD)/sb_BOOT$(2).EFI.signed:EFI/BOOT/grub$(1).efi \
 	  --extra $(SHIM)/mm$(1).efi:EFI/BOOT/mm$(1).efi \
@@ -127,4 +134,4 @@ test-secboot-x64 test-secboot-aa64: test-secboot-%: $(BUILD)/esp_sb_%.img
 	$(call sb_boot,$*,elf,4,an ELF kernel cannot be verified)
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_sb_$*_elf.log
 
-.PHONY: usb-secboot-img test-secboot-x64 test-secboot-aa64
+.PHONY: FORCE usb-secboot-img test-secboot-x64 test-secboot-aa64
