@@ -2,7 +2,8 @@
 #define KAM_GOP_H
 
 /* GOP header art: dark background, orange top bar, white frame and three
- * signal bars. Returns 1 when something was drawn (w/h filled in). */
+ * signal bars. Returns 1 when something was drawn (w/h filled in), 0 when
+ * there is no usable graphics mode. */
 
 #include "types.h"
 
