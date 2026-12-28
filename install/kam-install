@@ -365,7 +365,7 @@ install_bios() {
     write_config /boot/KAM
     save_mbr "$b_disk"
     b_old=$(get stage2) b_old_count=$(get stage2_count)
-    [ "$(saved_disk)" = "$b_disk" ] || b_old=
+    [ "$(saved_disk)" = "$b_disk" ] && [ "$b_old" != "$b_at" ] || b_old=
     [ ! -f "$SAVED_STAGE2" ] || cp "$SAVED_STAGE2" "$TMP/stage2.old"
     write_sectors "$TMP/stage2" "$b_disk" "$b_at"
     # From here on uninstall knows what to take away.

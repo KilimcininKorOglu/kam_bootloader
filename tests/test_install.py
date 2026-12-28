@@ -5,12 +5,12 @@ system with it, take it away again and start it with its own boot loader.
 IMAGE is a raw cloud image for amd64 (debian-13-genericcloud or
 ubuntu-26.04-server-cloudimg), it is never changed. PACKAGES is a directory
 with the .deb files that the image lacks. Debian: efibootmgr, libefiboot1t64,
-libefivar1t64 and sbsigntool. Ubuntu: sbsigntool.
+libefivar1t64 and sbsigntool. Ubuntu: none.
 Usage: test_install.py --image IMAGE --packages DIR --build build
            --kam KAM.deb --firmware CODE.fd --vars VARS.fd
            --e2fsprogs DIR [CASE...]
-Cases: mbr (Debian only) bios uefi refuse secboot (needs build/shim). They
-run side by side.
+Cases: mbr (needs /boot on the root partition) bios uefi refuse secboot
+(needs build/shim). They run side by side.
 """
 import argparse
 import os
@@ -147,6 +147,18 @@ dd if=/dev/vda bs=512 skip=$at count=4 of=/root/other
 yes other | head -c 2048 | cmp - /root/other
 cmp -n 440 /var/lib/kam/mbr.before /root/start
 dd if=/dev/zero of=/dev/vda bs=512 seek=$at count=$count conv=notrunc
+# Something emptied the place of KAM: a new installation takes it again. The
+# first round goes to the place in front, the second one stays there.
+for round in 1 2; do
+    at=$(sed -n 's/^stage2=//p' /var/lib/kam/state)
+    dd if=/dev/zero of=/dev/vda bs=512 seek=$at count=$count conv=notrunc
+    kam-install install
+    now=$(sed -n 's/^stage2=//p' /var/lib/kam/state)
+    dd if=/dev/vda bs=512 skip=$now count=$count of=/root/other
+    cmp -n "$(stat -c %s /usr/lib/kam/stage2.bin)" /root/other \
+        /var/lib/kam/stage2.kam
+done
+[ $now = $at ]
 '''
 
 UEFI = r'''
@@ -228,6 +240,9 @@ kam-install install --mok-hash /root/hash
 '''
 MISSED = ['Press any key', '', 'GRUB', '', 'login:']
 KEY_KNOWN = r'''
+# The key is known now, so no request waits that an uninstall could take back.
+kam-install uninstall
+kam-install status | grep 'not installed'
 kam-install install
 dpkg -i /run/job/packages/kam-bootloader_*.deb
 kam-install status | grep 'KAM is the first boot entry'
@@ -479,7 +494,8 @@ def parse_args() -> argparse.Namespace:
         ap.add_argument('--' + name, required=True)
     ap.add_argument('case', nargs='*')
     a = ap.parse_args()
-    a.case = a.case or list(CASES)
+    a.case = a.case or [n for n in CASES if n != 'mbr' or
+                        not partition(a.image, BOOT_TYPE)[1]]
     unknown = set(a.case) - set(CASES)
     if unknown:
         ap.error(f'unknown case: {", ".join(sorted(unknown))}')
