@@ -157,6 +157,7 @@ piksellerini doğrular.
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                         |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit` | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                  |
 | `test-editpwd-x64`, `test-editpwd-aa64`             | Parola düzenleyiciden önce sorulur ve tek açılış için geçerlidir                                                                                   |
+| `test-bios-home`                                    | BIOS, `/boot` bölümü olmayan sistemde `KAM.INI` dosyasını `boot/KAM` içinde bulur                                                                  |
 | `test-installed-x64`                                | KAM, Linux kurulu bir diskin ESP'sinde kendi shim'inin yanında: menüde yalnızca başka sistem başlatan programlar görünür                           |
 | `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
@@ -277,7 +278,7 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
   `KAM.INI` de açılışı durdurur. Dosyayı başka bir sistemden düzeltin.
 - Aynı dosya UEFI ve BIOS'ta aynı parolayla çalışır. BIOS yolu
   `[kernel]` ve `[linux]` girdilerini başlatır, diğerleri için mesaj gösterir. Yalnızca
-  açılış diskini okur: `KAM.INI`, içinde `KAM` dizini olan ilk bölümden,
+  açılış diskini okur: `KAM.INI`, içinde `KAM` veya `boot/KAM` dizini olan ilk bölümden,
   CD'de ise FAT açılış imajından gelir.
 - ESP'ye yazabilen herkes parola satırlarını silebilir.
 

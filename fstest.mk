@@ -124,5 +124,33 @@ test-bios-cfgvol: $(BIOS_PARTS) $(BUILD)/ext_biospwd.img
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_cfgvol.log
 	$(call bios_run,bios_cfgvol,'KAM-KERNEL-OK',kamboot\r)
 
+# --- BIOS: a root file system without a /boot partition has KAM.INI in
+# /boot/KAM. The first disk has no other \KAM. On the second one there is a
+# \KAM without KAM.INI, which must not hide the password.
+$(BUILD)/ext_bioshome.img: $(BUILD)/testpwd.ini
+	rm -rf $@.tree && mkdir -p $@.tree/boot/KAM
+	cp $(BUILD)/testpwd.ini $@.tree/boot/KAM/KAM.INI
+	$(MKE2FS) -q -F -t ext4 -L $(EXT_LABEL) -d $@.tree $@ 4M
+	rm -rf $@.tree
+
+$(BUILD)/ext_bioshome2.img: $(BUILD)/kernel-x64.elf $(BUILD)/testpwd.ini
+	rm -rf $@.tree && mkdir -p $@.tree/boot/KAM $@.tree/KAM
+	cp $(BUILD)/testpwd.ini $@.tree/boot/KAM/KAM.INI
+	cp $(BUILD)/kernel-x64.elf $@.tree/KAM/KERNEL.ELF
+	$(MKE2FS) -q -F -t ext4 -L $(EXT_LABEL) -d $@.tree $@ 4M
+	rm -rf $@.tree
+
+test-bios-home: $(BIOS_PARTS) $(BUILD)/ext_bioshome.img \
+  $(BUILD)/ext_bioshome2.img
+	$(call bios_disk,bios_home,--extra $(BUILD)/kernel-x64.elf:KERNEL.ELF)
+	python3 tools/addpart.py $(BUILD)/bios_home.img $(BUILD)/ext_bioshome.img
+	$(call bios_run,bios_home,'access denied',wrong\r)
+	$(call bios_disk,bios_home2,--extra $(BUILD)/kernel-x64.elf:KERNEL.ELF,\
+	  --config-volume $(EXT_LABEL))
+	python3 tools/addpart.py $(BUILD)/bios_home2.img $(BUILD)/ext_bioshome2.img
+	$(call bios_run,bios_home2,'access denied',wrong\r)
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_home2.log
+	$(call bios_run,bios_home2,'KAM-KERNEL-OK',kamboot\r)
+
 .PHONY: test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
-  test-bios-cfgvol
+  test-bios-cfgvol test-bios-home

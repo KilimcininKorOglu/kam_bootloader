@@ -150,6 +150,7 @@ make run-aa64
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | A new kernel becomes the default without a change to KAM, several initrd files, unified kernel image, entry on a USB stick |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit` | Change a command line in the menu for one start, also that of a unified kernel image                                       |
 | `test-editpwd-x64`, `test-editpwd-aa64`             | The password comes before the editor and counts for one start                                                              |
+| `test-bios-home`                                    | BIOS finds `KAM.INI` in `boot/KAM` of a system without a `/boot` partition                                                 |
 | `test-installed-x64`                                | KAM next to its own shim on the ESP of a Linux system: the menu lists only programs that start another system              |
 | `complexity`                                        | No function above cyclomatic complexity 10                                                                                 |
 
@@ -270,7 +271,7 @@ itself is never written anywhere.
 - The same file works on UEFI and BIOS, with the same password. The BIOS
   path starts `[kernel]` and `[linux]` entries and says so for the others.
   It reads the boot drive only: `KAM.INI` comes from the first partition with
-  a `KAM` directory, or from the FAT boot image of a CD.
+  a `KAM` or `boot/KAM` directory, or from the FAT boot image of a CD.
 - Anyone who can write to the ESP can remove the password lines.
 
 ## Secure Boot

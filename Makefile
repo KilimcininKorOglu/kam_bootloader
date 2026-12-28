@@ -42,7 +42,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
-  test-bios-cfgvol test-bios-gpt test-bios-core test-bios-highram \
+  test-bios-cfgvol test-bios-home test-bios-gpt test-bios-core test-bios-highram \
   test-bios-linux test-bios-badlinux \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \

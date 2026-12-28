@@ -43,9 +43,16 @@ typedef struct kam_rela {
 extern KAM_HIDDEN kam_u8 kam_core_base[], kam_bss_start[], kam_bss_end[];
 extern KAM_HIDDEN const kam_rela_t kam_rela_start[], kam_rela_end[];
 
-static const kam_char16 KAM_DIR_PATH[] = {'\\', 'K', 'A', 'M', 0};
-static const kam_char16 KAM_INI_PATH[] = {
-    '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0};
+/* The directory with KAM.INI. The second one is that of a Linux system
+ * without a partition for /boot. */
+#define KAM_HOMES 2
+static const kam_char16 KAM_DIR_PATH[KAM_HOMES][12] = {
+    {'\\', 'K', 'A', 'M', 0},
+    {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', 0}};
+static const kam_char16 KAM_INI_PATH[KAM_HOMES][20] = {
+    {'\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0},
+    {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.',
+     'I', 'N', 'I', 0}};
 static const kam_char16 KAM_KERNEL_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'K', 'E', 'R', 'N',
     'E',  'L', '.', 'E', 'L',  'F', 0};
@@ -91,11 +98,25 @@ static int kam_mount(kam_vol_t *v, kam_u64 start, kam_u64 sectors) {
     return kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK;
 }
 
-/* A \KAM that cannot be read counts too: its KAM.INI may hold a password,
- * and another volume must not take its place. */
+/* A directory that cannot be read counts too: its KAM.INI may hold a
+ * password, and another volume must not take its place. */
 static int kam_has_config(void) {
     kam_node_t n;
-    return kam_fs_find(&kam_own.fs, KAM_DIR_PATH, &n) != KAM_FS_MISSING;
+    int i;
+    for (i = 0; i < KAM_HOMES; i++) {
+        if (kam_fs_find(&kam_own.fs, KAM_DIR_PATH[i], &n) != KAM_FS_MISSING)
+            return 1;
+    }
+    return 0;
+}
+
+/* The first KAM.INI, also one that cannot be read. */
+static kam_fs_status_t kam_find_ini(kam_node_t *f) {
+    kam_fs_status_t s = KAM_FS_MISSING;
+    int i;
+    for (i = 0; i < KAM_HOMES && s == KAM_FS_MISSING; i++)
+        s = kam_fs_find(&kam_own.fs, KAM_INI_PATH[i], f);
+    return s;
 }
 
 /* The partition with this UUID or label. */
@@ -111,7 +132,7 @@ static int kam_mount_named(kam_vol_t *v, const char *name) {
     return 0;
 }
 
-/* The first partition with a \KAM directory, else the first one that KAM
+/* The first partition with a directory of KAM, else the first one that KAM
  * can read. */
 static int kam_mount_disk(void) {
     kam_parts_t parts;
@@ -178,7 +199,7 @@ static kam_fs_t *kam_entry_volume(const kam_entry_t *e) {
  * a password, so the boot stops instead of going on without it. */
 static void kam_load_config(void) {
     kam_node_t f;
-    kam_fs_status_t s = kam_fs_find(&kam_own.fs, KAM_INI_PATH, &f);
+    kam_fs_status_t s = kam_find_ini(&f);
     kam_config_parse(0, 0, &kam_cfg);
     if (s == KAM_FS_MISSING)
         return;
