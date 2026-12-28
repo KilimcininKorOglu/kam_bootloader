@@ -361,8 +361,6 @@ static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_char16 *path) {
 
 /* ---------------- ELF ---------------- */
 
-typedef void (*kam_kernel_fn)(const kam_memmap_t *map);
-
 static void kam_print_map(void) {
     kam_u64 free_bytes = 0;
     kam_u32 i;

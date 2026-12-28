@@ -11,10 +11,12 @@
 
 #include "types.h"
 
+#define KAM_MEM_FREE 1u
+
 typedef struct kam_mementry {
     kam_u64 base;
     kam_u64 len;
-    kam_u32 type;   /* 1 = free RAM (E820 + UEFI ConventionalMemory agree) */
+    kam_u32 type;   /* KAM_MEM_FREE or the raw firmware type */
     kam_u32 flags;  /* E820 extended attributes / ACPI bits */
 } kam_mementry_t;
 
@@ -27,5 +29,60 @@ typedef struct kam_memmap {
 } kam_memmap_t;
 
 KAM_STATIC_ASSERT(sizeof(kam_mementry_t) == 24, mementry_size);
+
+/* Kernel entry: the map pointer is the first argument of the System V
+ * calling convention on both paths. The UEFI build targets Windows, whose
+ * x86_64 convention passes it in another register. */
+#if defined(__x86_64__) && defined(__GNUC__) || defined(__clang__) && defined(_M_X64)
+#define KAM_KERNEL_ABI __attribute__((sysv_abi))
+#elif defined(_M_X64)
+#error "KAM: MSVC cannot call the System V kernel entry, use clang-cl"
+#else
+#define KAM_KERNEL_ABI
+#endif
+
+typedef void(KAM_KERNEL_ABI *kam_kernel_fn)(const kam_memmap_t *map);
+
+/* Add a range. Ranges that touch and share type and flags become one
+ * entry. Returns 0 when the map has no room left. */
+static inline int kam_memmap_add(kam_memmap_t *map, kam_u64 base, kam_u64 len,
+                                 kam_u32 type, kam_u32 flags) {
+    kam_mementry_t *e = map->entries;
+    kam_u32 i;
+    for (i = 0; i < map->count; i++, e++) {
+        if (e->type != type || e->flags != flags)
+            continue;
+        if (e->base + e->len == base) {
+            e->len += len;
+            return 1;
+        }
+        if (base + len == e->base) {
+            e->base = base;
+            e->len += len;
+            return 1;
+        }
+    }
+    if (map->count >= KAM_MEMMAP_MAX)
+        return 0;
+    e->base = base;
+    e->len = len;
+    e->type = type;
+    e->flags = flags;
+    map->count++;
+    return 1;
+}
+
+/* One entry of the given type holds all of [base, base + len). */
+static inline int kam_memmap_holds(const kam_memmap_t *map, kam_u64 base,
+                                   kam_u64 len, kam_u32 type) {
+    kam_u32 i;
+    for (i = 0; i < map->count; i++) {
+        const kam_mementry_t *e = &map->entries[i];
+        if (e->type == type && base >= e->base && len <= e->len &&
+            base - e->base <= e->len - len)
+            return 1;
+    }
+    return 0;
+}
 
 #endif

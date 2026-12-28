@@ -212,7 +212,7 @@ run-aa64: uefi-aa64
 	  -drive format=raw,file=$(BUILD)/esp_aa64.img -nographic -net none -device ramfb
 
 test-x64: esp
-	python3 tools/drive_boot.py $(BUILD)/test_x64.log 40 'KAM-KERNEL' '' 20 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_x64.log 40 'KAM-KERNEL-OK' '' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
 	python3 tools/fatread.py $(BUILD)/esp.img KAM/BOOT.LOG | grep -q "exiting boot services"
@@ -227,7 +227,7 @@ test-aa64: uefi-aa64 kernel-aa64 hello-aa64 testiso
 	  --extra $(BUILD)/kernel-aa64.elf:KAM/KERNEL.ELF \
 	  --extra $(BUILD)/HELLOAA64.EFI:KAM/HELLO.EFI \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO
-	python3 tools/drive_boot.py $(BUILD)/test_aa64.log 90 'KAM-KERNEL' '' 55 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_aa64.log 90 'KAM-KERNEL-OK' '' 55 -- \
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_aa64.img -nographic -net none -device ramfb
 	python3 tools/fatread.py $(BUILD)/esp_aa64.img KAM/BOOT.LOG | grep -q "exiting boot services"
@@ -378,7 +378,7 @@ $(BUILD)/esp_pwd_aa64.img: uefi-aa64 kernel-aa64 $(BUILD)/testpwd.ini
 	  --extra $(BUILD)/testpwd.ini:KAM/KAM.INI
 
 test-pwd-x64: $(BUILD)/esp_pwd.img
-	python3 tools/drive_boot.py $(BUILD)/test_pwd_x64.log 40 'KAM-KERNEL' 'kamboot\r' 20 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_pwd_x64.log 40 'KAM-KERNEL-OK' 'kamboot\r' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_pwd.img -nographic -net none
 
@@ -388,7 +388,7 @@ test-pwddeny-x64: $(BUILD)/esp_pwd.img
 	  -drive format=raw,file=$(BUILD)/esp_pwd.img -nographic -net none
 
 test-pwd-aa64: $(BUILD)/esp_pwd_aa64.img
-	python3 tools/drive_boot.py $(BUILD)/test_pwd_aa64.log 90 'KAM-KERNEL' 'kamboot\r' 55 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_pwd_aa64.log 90 'KAM-KERNEL-OK' 'kamboot\r' 55 -- \
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_pwd_aa64.img -nographic -net none -device ramfb
 
@@ -468,12 +468,12 @@ $(BUILD)/cd.iso: testiso bios $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf $(BUIL
 test-cd-bios: $(BUILD)/cd.iso
 	timeout 30 qemu-system-x86_64 -cdrom $(BUILD)/cd.iso -boot d \
 	  -nographic -net none > $(BUILD)/test_cd_bios.log 2>&1; \
-	grep -a -q "KAM-KERNEL" $(BUILD)/test_cd_bios.log && \
+	grep -a -q "KAM-KERNEL-OK" $(BUILD)/test_cd_bios.log && \
 	echo "PASS: BIOS El Torito boot reached the kernel" || \
 	(echo "FAIL: no KAM-KERNEL from CD"; tr -d '\0' < $(BUILD)/test_cd_bios.log | tail -n 8; exit 1)
 
 test-cd-efi: $(BUILD)/cd.iso
-	python3 tools/drive_boot.py $(BUILD)/test_cd_efi.log 60 'KAM-KERNEL' '' 30 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_cd_efi.log 60 'KAM-KERNEL-OK' '' 30 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive file=$(BUILD)/cd.iso,media=cdrom -nographic -net none
 
@@ -487,12 +487,12 @@ test-usb-bios: $(BUILD)/usb.img
 	timeout 30 qemu-system-x86_64 -drive file=$(BUILD)/usb.img,format=raw,if=none,id=U \
 	  -device qemu-xhci -device usb-storage,drive=U -boot order=d \
 	  -nographic -net none > $(BUILD)/test_usb_bios.log 2>&1; \
-	grep -a -q "KAM-KERNEL" $(BUILD)/test_usb_bios.log && \
+	grep -a -q "KAM-KERNEL-OK" $(BUILD)/test_usb_bios.log && \
 	echo "PASS: BIOS USB boot reached the kernel" || \
 	(echo "FAIL: no KAM-KERNEL from USB"; tr -d '\0' < $(BUILD)/test_usb_bios.log | tail -n 8; exit 1)
 
 test-usb-efi: $(BUILD)/usb.img
-	python3 tools/drive_boot.py $(BUILD)/test_usb_efi.log 60 'KAM-KERNEL' '' 30 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_usb_efi.log 60 'KAM-KERNEL-OK' '' 30 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive file=$(BUILD)/usb.img,format=raw,if=none,id=U \
 	  -device qemu-xhci -device usb-storage,drive=U -nographic -net none
@@ -569,7 +569,7 @@ bios-img: bios $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf
 test-bios: bios-img
 	timeout 20 qemu-system-x86_64 -drive format=raw,file=$(BUILD)/bios.img \
 	  -nographic -net none > $(BUILD)/test_bios.log 2>&1; \
-	grep -a -q "KAM-KERNEL" $(BUILD)/test_bios.log && \
+	grep -a -q "KAM-KERNEL-OK" $(BUILD)/test_bios.log && \
 	echo "PASS: BIOS path reached the kernel" || \
 	(echo "FAIL: no KAM-KERNEL output"; tr -d '\0' < $(BUILD)/test_bios.log | tail -n 12; exit 1)
 

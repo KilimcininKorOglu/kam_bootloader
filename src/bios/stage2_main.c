@@ -8,8 +8,6 @@
 #include "kam/bios_console.h"
 #include "kam/elf.h"
 
-typedef void (*kam_kernel_fn)(const kam_memmap_t *map);
-
 void kam_bios_main(void) {
     const volatile kam_memmap_t *map =
         (const volatile kam_memmap_t *)KAM_E820_BASE;
