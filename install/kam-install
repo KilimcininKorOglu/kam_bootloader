@@ -95,6 +95,54 @@ mounted() { # FIELD PATH
     findmnt -nro "$1" -T "$2" | tail -n 1
 }
 
+is_lvm() { # NAME in /sys/class/block
+    case $(cat "/sys/class/block/$1/dm/uuid" 2>/dev/null) in
+    LVM-*) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+# The partitions below a block device: itself, or those of a logical volume.
+# A volume with a snapshot lies on another one, hence the recursion.
+parts_of() ( # NAME
+    if ! is_lvm "$1"; then
+        echo "$1"
+        return
+    fi
+    for p_slave in "/sys/class/block/$1/slaves/"*; do
+        parts_of "$(basename "$p_slave")"
+    done | sort -u
+)
+
+# How a logical volume is made: linear, striped, thin, ...
+targets_of() ( # NAME
+    is_lvm "$1" || return 0
+    dmsetup table "$(cat "/sys/class/block/$1/dm/name")" || echo x x unknown
+    for t_slave in "/sys/class/block/$1/slaves/"*; do
+        targets_of "$(basename "$t_slave")"
+    done
+)
+
+# The disks with those partitions.
+disks_of() { # NAME
+    parts_of "$1" | while read -r d_part; do
+        disk_of "$d_part"
+    done | sort -u
+}
+
+# KAM reads partitions, and logical volumes that are linear or striped. A
+# snapshot does not change how its origin is read.
+check_parts() { # NAME
+    targets_of "$1" >"$TMP/targets"
+    awk '$3 != "linear" && $3 != "striped" && $3 != "snapshot-origin" { bad = 1 }
+        END { exit bad }' "$TMP/targets" ||
+        die "/boot is on $BOOT_SRC. KAM reads linear and striped logical volumes only"
+    for c_part in $(parts_of "$1"); do
+        [ -f "/sys/class/block/$c_part/partition" ] ||
+            die "/boot is on $BOOT_SRC. KAM reads plain partitions and LVM only"
+    done
+}
+
 # Sets BOOT_SRC, BOOT_UUID and PREFIX, which is /boot as the boot loader
 # sees it. Dies when KAM cannot read the kernels.
 find_boot() {
@@ -108,8 +156,7 @@ find_boot() {
     [ "$(mounted TARGET /boot)" = /boot ] && PREFIX= || PREFIX=/boot
     [ -n "$BOOT_UUID" ] || die "the file system of /boot has no UUID"
     PART=$(basename "$(readlink -f "$BOOT_SRC")")
-    [ -f "/sys/class/block/$PART/partition" ] ||
-        die "/boot is on $BOOT_SRC. KAM reads plain partitions only"
+    check_parts "$PART"
 }
 
 disk_of() { # PARTITION, both as names in /sys/class/block
@@ -373,7 +420,9 @@ save_mbr() { # DISK
 # Everything that can stop an installation is looked at before the first write.
 plan_bios() {
     [ "$(arch)" = x64 ] || die "BIOS needs an x86 processor"
-    b_disk=$(disk_of "$PART")
+    b_disk=$(disks_of "$PART")
+    [ "$(echo "$b_disk" | wc -l)" -eq 1 ] ||
+        die "/boot is on more than one disk. The BIOS reads the first one only"
     [ "$(cat "/sys/block/$b_disk/queue/logical_block_size")" = 512 ] ||
         die "/dev/$b_disk does not have sectors of 512 bytes"
     ! bios_active "$b_disk" || [ -f "$SAVED_MBR" ] ||
@@ -411,7 +460,7 @@ install_bios() {
 
 saved_disk() { # the disk that KAM was installed on, the one with /boot
     s_part=/dev/disk/by-uuid/$(get boot_uuid)
-    [ ! -b "$s_part" ] || disk_of "$(basename "$(readlink -f "$s_part")")"
+    [ ! -b "$s_part" ] || disks_of "$(basename "$(readlink -f "$s_part")")"
 }
 
 uninstall_bios() {

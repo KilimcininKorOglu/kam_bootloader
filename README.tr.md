@@ -30,7 +30,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
   satırı) ile dinamik çok birimli taramanın birleşimi (kendi ESP'si,
   diğer diskler, veri bölümleri; birime ve yola göre tekilleştirme).
-- FAT'ın yanında ext2, ext3, ext4 ve XFS bölümlerindeki dosyalar, sembolik
+- FAT'ın yanında ext2, ext3, ext4 ve XFS bölümlerindeki ve düz (linear)
+  veya şeritli (striped) LVM mantıksal bölümlerindeki dosyalar, sembolik
   bağlantılar dahil, UEFI ve BIOS'ta okunur.
 - Yeni çekirdekler `KAM.INI` değişmeden menüye gelir: Linux sistemlerinin
   yazdığı açılış girdileri (Boot Loader Specification) ve UEFI'de tek
@@ -156,9 +157,9 @@ piksellerini doğrular.
 | `test-bios-cfgvol`                                                                       | BIOS, `KAM.INI` dosyasını yalnızca adı verilen birimden alır                                                                                                                                                        |
 | `test-noacpi-aa64`                                                                       | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                                                                                              |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                                                                                       |
-| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                                    |
+| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS ve LVM imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                             |
 | `test-ext-x64`, `test-ext-aa64`                                                          | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                                                                                              |
-| `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | XFS bölümünden Linux açılışı; BIOS'ta parolalı `KAM.INI` de oradan okunur                                                                                                                                           |
+| `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | XFS bölümünden ve LVM mantıksal bölümünden Linux açılışı; BIOS'ta parolalı `KAM.INI` de oradan okunur                                                                                                               |
 | `test-bios-ext`, `test-bios-extpwd`                                                      | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                                                                                           |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                         | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                                                                                          |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                      | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                                                                                   |
@@ -206,8 +207,10 @@ sudo kam-install install
   `/etc/kernel/cmdline` dosyasından alınır. `kam-install install` bu dosyayı
   çalışan sistemin seçenekleriyle doldurur. Dosyayı değiştirdikten sonra
   `sudo kam-install entries` çalıştırın.
-- `/boot`, düz bir ext2, ext3, ext4, XFS veya FAT bölümünde olmalıdır. LVM,
-  şifreleme ve btrfs reddedilir, bu durumda hiçbir şey değişmez.
+- `/boot`; ext2, ext3, ext4, XFS veya FAT olmalıdır. Bir disk bölümünde ya da
+  linear veya striped bir LVM mantıksal bölümünde durabilir. BIOS'ta mantıksal
+  bölümün tamamı tek diskte olmalıdır. Şifreleme, btrfs ve thin, RAID veya
+  cache türündeki LVM bölümleri reddedilir, bu durumda hiçbir şey değişmez.
 - UEFI: KAM kendi `EFI/KAM` dizinine kurulur ve ilk açılış kaydı olur. Diğer
   açılış kayıtları kalır, onları firmware'in açılış menüsünden
   başlatabilirsiniz.

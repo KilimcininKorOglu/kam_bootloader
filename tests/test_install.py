@@ -5,11 +5,11 @@ system with it, take it away again and start it with its own boot loader.
 IMAGE is a raw cloud image for amd64 (debian-13-genericcloud or
 ubuntu-26.04-server-cloudimg), it is never changed. PACKAGES is a directory
 with the .deb files that the image lacks. Debian: efibootmgr, libefiboot1t64,
-libefivar1t64 and sbsigntool. Ubuntu: none.
+libefivar1t64, sbsigntool, and lvm2 with what it depends on. Ubuntu: none.
 Usage: test_install.py --image IMAGE --packages DIR --build build
            --kam KAM.deb --firmware CODE.fd --vars VARS.fd
            --e2fsprogs DIR [CASE...]
-Cases: mbr (needs /boot on the root partition) bios xfs uefi refuse secboot
+Cases: mbr (needs /boot on the root partition) bios xfs lvm uefi refuse secboot
 (needs build/shim). They run side by side.
 """
 import argparse
@@ -180,12 +180,13 @@ cmp /root/disk1 /root/disk2
 mv /root/mbr.before /var/lib/kam/
 '''
 
-# /boot moves to the first partition of the second disk.
+# /boot moves to a volume of the second disk.
 MOVE_BOOT = r'''
-mount /dev/vdc1 /mnt
+udevadm settle
+mount $BOOT /mnt
 cp -a /boot/vmlinuz-* /boot/initrd.img-* /boot/config-* /boot/grub /mnt/
 umount /mnt
-echo "UUID=$(blkid -s UUID -o value /dev/vdc1) /boot xfs defaults 0 2" \
+echo "UUID=$(blkid -s UUID -o value $BOOT) /boot auto defaults 0 2" \
     >> /etc/fstab
 '''
 ON_XFS = r'''
@@ -197,9 +198,25 @@ kam-install status | grep 'KAM starts from /dev/vdc'
 [ -s /boot/KAM/KAM.INI ]
 [ ! -e /boot/KAM/STATE ]
 '''
-OFF_XFS = r'''
+# The volume of that group has two pieces and a file for the last entry. KAM
+# cannot read a snapshot, but the volume that has one.
+ON_LVM = r'''
+[ "$(findmnt -n -o SOURCE /boot)" = /dev/mapper/vgempty-system ]
+vgreduce --removemissing vgempty
+lvremove -y vgempty/other
+lvcreate -y -s -n before -L 4M vgempty/system
+mount -o ro /dev/vgempty/before /boot
+fails kam-install install > /root/out 2>&1
+cat /root/out
+grep 'linear and striped logical volumes only' /root/out
+umount /boot
+[ ! -e /boot/KAM ]
+kam-install install
+kam-install status | grep 'KAM starts from /dev/vdc'
+[ -s /boot/KAM/STATE ]
+'''
+OFF_SECOND = r'''
 fails grep BOOT_IMAGE= /proc/cmdline
-[ "$(findmnt -n -o FSTYPE /boot)" = xfs ]
 kam-install status | grep 'KAM starts from /dev/vda'
 kam-install uninstall
 kam-install status | grep 'not installed'
@@ -237,7 +254,7 @@ refused() { # DISK VOLUME SECTORS MESSAGE
 refused /dev/vdc /dev/vdc1 63 'no room for KAM'
 refused /dev/vdd /dev/vdd2 4096 'has no BIOS boot partition'
 refused /dev/vde /dev/vde1 2048 'no room for KAM'
-refused /dev/vdf /dev/vdf 2 'plain partitions only'
+refused /dev/vdf /dev/vdf 2 'plain partitions and LVM only'
 mount -t tmpfs none /boot
 fails kam-install install --bios > /root/out 2>&1
 grep 'which KAM cannot read' /root/out
@@ -534,27 +551,37 @@ def case_mbr(m: Machine) -> None:
     m.boot('grub', WITH_GRUB)
 
 
-def case_xfs(m: Machine) -> None:
-    """BIOS with /boot on a second disk, on XFS. The computer starts from that
-    disk as soon as KAM is on it."""
-    images = os.path.join(HERE, 'images')
-    with lzma.open(os.path.join(images, 'xfs-empty.img.xz')) as f:
+def second_disk(m: Machine, image: str, setup: str, install: str,
+                after: str) -> None:
+    """BIOS with /boot on a second disk. The computer starts from that disk as
+    soon as KAM is on it."""
+    with lzma.open(os.path.join(HERE, 'images', image)) as f:
         volume = f.read()
     disk = m.path('boot.img')
     mbr_disk(disk, volume, 2048, 0)
     m.more = [('raw', disk)]
-    m.job('setup', SETUP + MOVE_BOOT, direct=True)
-    m.job('install', options_line(m) + ON_XFS + HOOKS)
+    m.job('setup', SETUP + setup + MOVE_BOOT, direct=True)
+    m.job('install', options_line(m) + install + HOOKS)
     m.more = [(m.format, m.disk)]
     m.disk, m.format = disk, 'raw'
     m.boot('kam', WITH_KAM)
     # The machine lost its power there. /boot was not unmounted.
-    m.job('uninstall', OFF_XFS)
+    m.job('uninstall', after + OFF_SECOND)
+
+
+def case_xfs(m: Machine) -> None:
+    second_disk(m, 'xfs-empty.img.xz', 'BOOT=/dev/vdc1\n', ON_XFS, '')
+
+
+def case_lvm(m: Machine) -> None:
+    second_disk(m, 'lvm-empty.img.xz',
+                'vgchange -ay vgempty\nBOOT=/dev/vgempty/system\n', ON_LVM,
+                BY_KAM)
 
 
 CASES: Dict[str, Callable[[Machine], None]] = {
-    'mbr': case_mbr, 'bios': case_bios, 'xfs': case_xfs, 'uefi': case_uefi,
-    'refuse': case_refuse, 'secboot': case_secboot}
+    'mbr': case_mbr, 'bios': case_bios, 'xfs': case_xfs, 'lvm': case_lvm,
+    'uefi': case_uefi, 'refuse': case_refuse, 'secboot': case_secboot}
 
 
 def parse_args() -> argparse.Namespace:
