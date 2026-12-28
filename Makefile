@@ -25,7 +25,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-bios-highram test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -42,7 +42,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
-  test-bios-cfgvol test-bios-gpt test-bios-core \
+  test-bios-cfgvol test-bios-gpt test-bios-core test-bios-highram \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -828,11 +828,12 @@ test-bios-pwdbad: $(BIOS_PARTS) $(BUILD)/testpwdbad.ini
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_pwdbad.log
 
 # Kernels the BIOS path must refuse, one per rule: below 1MB (free RAM,
-# but the loader lives there), above the mapped 1GB (free RAM with 2GB
-# installed), and an address without RAM (128MB installed).
+# but the loader lives there), and an address without RAM (128MB installed).
+# With enough RAM a kernel above 1GB starts, and so does one above 4GB.
 badaddr_low := 0x60000
-badaddr_unmapped := 0x50000000
 badaddr_noram := 0x10000000
+badaddr_1gb := 0x50000000
+badaddr_4gb := 0x110000000
 
 $(BUILD)/bios_bad_%.img: $(BIOS_PARTS)
 	$(LD_LLD) -T linker/kernel_x64.ld --defsym=KAM_BASE=$(badaddr_$*) \
@@ -845,10 +846,19 @@ bios_refuses = python3 tools/drive_boot.py $(BUILD)/test_bios_bad_$(1).log 20 \
 	  -nographic -net none && \
 	! grep -a -q -e "jumping" -e "KAM-KERNEL" $(BUILD)/test_bios_bad_$(1).log
 
-test-bios-badaddr: $(BUILD)/bios_bad_low.img $(BUILD)/bios_bad_unmapped.img $(BUILD)/bios_bad_noram.img
+# $(call bios_starts,NAME,MB OF RAM)
+bios_starts = python3 tools/drive_boot.py $(BUILD)/test_bios_bad_$(1).log 25 \
+	  'KAM-KERNEL-OK' '' 1 -- \
+	  qemu-system-x86_64 -m $(2) -drive format=raw,file=$(BUILD)/bios_bad_$(1).img \
+	  -nographic -net none
+
+test-bios-badaddr: $(BUILD)/bios_bad_low.img $(BUILD)/bios_bad_noram.img
 	$(call bios_refuses,low,128)
-	$(call bios_refuses,unmapped,2048)
 	$(call bios_refuses,noram,128)
+
+test-bios-highram: $(BUILD)/bios_bad_1gb.img $(BUILD)/bios_bad_4gb.img
+	$(call bios_starts,1gb,2048)
+	$(call bios_starts,4gb,6144)
 
 # A memory map with more entries than fit stops the boot: this loader has
 # room for two, and the BIOS of the test machine reports more.

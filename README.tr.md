@@ -133,7 +133,8 @@ piksellerini doğrular.
 | `test-otherloader-x64`                              | Başka bir diskin varsayılan yükleyicisi (`BOOTX64.EFI`)                                                                                            |
 | `test-nogop-x64`                                    | Ekran kartı olmadan açılış                                                                                                                         |
 | `test-bios-32bit`                                   | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
-| `test-bios-badaddr`                                 | BIOS; 1MB altına, eşlenen 1GB'ın üstüne veya RAM dışına yerleşen çekirdeği reddeder                                                                |
+| `test-bios-badaddr`                                 | BIOS; 1MB altına veya RAM dışına yerleşen çekirdeği reddeder                                                                                       |
+| `test-bios-highram`                                 | BIOS, 1GB'ın ve 4GB'ın üstüne yerleşen çekirdekleri başlatır                                                                                       |
 | `test-bios-bigmap`                                  | Çok fazla girdisi olan bellek haritası BIOS açılışını durdurur                                                                                     |
 | `test-bios-config`, `test-bios-bigfile`             | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |

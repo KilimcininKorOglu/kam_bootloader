@@ -14,7 +14,8 @@ ORG 0x8000
 %ifndef E820_MAX             ; the tests build a loader with a tiny map
 %define E820_MAX   64
 %endif
-%define PML4_BASE  0x10000
+%define PML4_BASE  0x30000
+%define MAPPED_GB  64        ; every 64-bit CPU can address this much
 %define STACK64    0x90000
 %define PAYLOAD    0x8800
 
@@ -297,24 +298,33 @@ pm32:
     mov ds, ax
     mov es, ax
 
-    ; Clear 3 paging pages at 0x10000.
+    ; Clear the PML4 and the PDPT.
     xor eax, eax
     mov edi, PML4_BASE
-    mov ecx, 1024 * 3
+    mov ecx, 1024 * 2
     rep stosd
 
-    ; PML4[0] -> PDPT, PDPT[0] -> PD.
+    ; PML4[0] -> PDPT, PDPT[n] -> page directory n.
     mov dword [PML4_BASE], PML4_BASE + 0x1000 + 3
-    mov dword [PML4_BASE + 0x1000], PML4_BASE + 0x2000 + 3
+    mov edi, PML4_BASE + 0x1000
+    mov eax, PML4_BASE + 0x2000 + 3
+    mov ecx, MAPPED_GB
+.pdpt:
+    mov [edi], eax
+    add eax, 0x1000
+    add edi, 8
+    loop .pdpt
 
-    ; PD: 512 x 2MB identity pages (covers 0..1GB).
+    ; Page directories: 2MB identity pages, EDX:EAX is the address.
     mov edi, PML4_BASE + 0x2000
     mov eax, 0x83
-    mov ecx, 512
+    xor edx, edx
+    mov ecx, 512 * MAPPED_GB
 .pd:
     mov [edi], eax
-    mov dword [edi + 4], 0
+    mov [edi + 4], edx
     add eax, 0x200000
+    adc edx, 0
     add edi, 8
     loop .pd
 

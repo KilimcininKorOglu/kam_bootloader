@@ -127,7 +127,8 @@ make run-aa64
 | `test-otherloader-x64`                              | Default loader (`BOOTX64.EFI`) of another disk                                                                             |
 | `test-nogop-x64`                                    | Boot without a display adapter                                                                                             |
 | `test-bios-32bit`                                   | A CPU without long mode gets a message                                                                                     |
-| `test-bios-badaddr`                                 | BIOS refuses kernels below 1MB, above the mapped 1GB or outside RAM                                                        |
+| `test-bios-badaddr`                                 | BIOS refuses kernels below 1MB or outside RAM                                                                              |
+| `test-bios-highram`                                 | BIOS starts kernels above 1GB and above 4GB                                                                                |
 | `test-bios-bigmap`                                  | A memory map with too many entries stops the BIOS boot                                                                     |
 | `test-bios-config`, `test-bios-bigfile`             | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS password: right, wrong and broken                                                                                     |
