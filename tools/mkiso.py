@@ -10,6 +10,10 @@ Layout (2048-byte sectors):
   LBA 22: HELLO.TXT contents ('hello from iso')
   LBA 23: path table, little-endian
   LBA 24: path table, big-endian
+With --bootable the catalog points at these instead of LBA 21:
+  LBA 1:  BIOS stage2 (in the system area, 15 sectors at most)
+  LBA 25: BIOS boot sector
+  LBA 26: FAT volume, the UEFI boot image. The BIOS path reads it too.
 Usage: mkiso.py --out build/test.iso
 """
 import argparse
@@ -24,9 +28,10 @@ FILE_LBA = 22
 PATH_L_LBA = 23
 PATH_M_LBA = 24
 PLAIN_SECTORS = 25
+MBR_LBA = 25
+EFI_LBA = 26
 FILE_DATA = b"hello from iso"
-STAGE2_SECTORS = 4   # the CD MBR loads 4x2048
-KERNEL_SECTORS = 32  # the CD MBR loads 32x2048
+STAGE2_SECTORS = 15  # the CD boot sector loads 15x2048
 NO_DATE = b"0" * 16 + b"\x00"
 
 
@@ -141,12 +146,9 @@ def read_file(path: str) -> bytes:
         return f.read()
 
 
-def payload_problem(stage2: bytes, kernel: bytes, mbr: bytes,
-                    efiimg: bytes) -> Optional[str]:
+def payload_problem(stage2: bytes, mbr: bytes, efiimg: bytes) -> Optional[str]:
     if len(stage2) > STAGE2_SECTORS * SECTOR:
-        return "stage2 must fit 4 CD sectors (8KB, CD MBR loads 4x2048)"
-    if len(kernel) > KERNEL_SECTORS * SECTOR:
-        return "kernel must fit 32 CD sectors (64KB, CD MBR loads 32x2048)"
+        return "stage2 must fit 15 CD sectors (30KB)"
     if len(mbr) != 512:
         return "mbr must be 512 bytes (1 BIOS sector)"
     if len(efiimg) % SECTOR or not 0 < len(efiimg) // SECTOR <= 65535:
@@ -156,19 +158,15 @@ def payload_problem(stage2: bytes, kernel: bytes, mbr: bytes,
 
 def build_bootable(a: argparse.Namespace) -> bytearray:
     """Add the BIOS payload at fixed LBAs and the EFI boot image."""
-    parts = [read_file(p) for p in (a.stage2, a.kernel, a.mbr, a.efiimg)]
-    problem = payload_problem(*parts)
+    stage2, mbr, efiimg = [read_file(p) for p in (a.stage2, a.mbr, a.efiimg)]
+    problem = payload_problem(stage2, mbr, efiimg)
     if problem:
         raise ValueError(problem)
-    stage2, kernel, mbr, efiimg = parts
     efi_sectors = len(efiimg) // SECTOR
-    img = build(a.efi_lba + efi_sectors,
-                catalog(a.mbr_lba, efi_sectors, a.efi_lba))
-    # Stage2 goes into the ISO system area (LBA 1-15).
+    img = build(EFI_LBA + efi_sectors, catalog(MBR_LBA, efi_sectors, EFI_LBA))
     put(img, 1, stage2)
-    put(img, a.kernel_lba, kernel)
-    put(img, a.mbr_lba, mbr)
-    put(img, a.efi_lba, efiimg)
+    put(img, MBR_LBA, mbr)
+    put(img, EFI_LBA, efiimg)
     return img
 
 
@@ -178,19 +176,14 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--bootable", action="store_true",
                     help="El Torito bootable layout (BIOS + UEFI entries)")
     ap.add_argument("--stage2", default=None,
-                    help="BIOS stage2 payload, max 8KB (goes to LBA 1)")
-    ap.add_argument("--kernel", default=None,
-                    help="kernel file staged at KERNEL_LBA")
-    ap.add_argument("--kernel-lba", type=int, default=145)
+                    help="BIOS stage2 payload, max 30KB")
     ap.add_argument("--mbr", default=None,
                     help="512B BIOS boot image (El Torito target)")
-    ap.add_argument("--mbr-lba", type=int, default=273)
     ap.add_argument("--efiimg", default=None,
                     help="FAT image for the El Torito EFI section")
-    ap.add_argument("--efi-lba", type=int, default=274)
     a = ap.parse_args()
-    if a.bootable and not all((a.stage2, a.kernel, a.mbr, a.efiimg)):
-        ap.error("--bootable needs --stage2, --kernel, --mbr and --efiimg")
+    if a.bootable and not all((a.stage2, a.mbr, a.efiimg)):
+        ap.error("--bootable needs --stage2, --mbr and --efiimg")
     return a
 
 

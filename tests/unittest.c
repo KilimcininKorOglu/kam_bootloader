@@ -4,12 +4,14 @@
  * is covered by the QEMU matrix instead. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "kam/acpi.h"
 #include "kam/elf.h"
 #include "kam/config.h"
 #include "kam/console.h"
+#include "kam/fat.h"
 #include "kam/iso.h"
 #include "kam/memmap.h"
 #include "kam/sha256.h"
@@ -515,8 +517,245 @@ static void test_acpi(void) {
     CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
 }
 
+/* A sparse disk: sectors nobody wrote read as zero. */
+#define DISK_SLOTS 24
+#define VOL 2048u /* partition start */
+
+typedef struct disk {
+    kam_u64 lba[DISK_SLOTS];
+    kam_u8 data[DISK_SLOTS][512];
+    int used;
+    kam_u64 bad_lba; /* this sector gives a read error, 0 = none */
+} disk_t;
+
+static disk_t disk;
+static kam_fat_t fat;
+
+static kam_u8 *sec(kam_u64 lba) {
+    int i;
+    for (i = 0; i < disk.used; i++) {
+        if (disk.lba[i] == lba)
+            return disk.data[i];
+    }
+    CHECK(disk.used < DISK_SLOTS);
+    disk.lba[disk.used] = lba;
+    return disk.data[disk.used++];
+}
+
+static int disk_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
+    int i;
+    (void)ctx;
+    memset(buf, 0, (size_t)count * 512);
+    for (i = 0; i < disk.used; i++) {
+        if (disk.lba[i] >= lba && disk.lba[i] < lba + count)
+            memcpy(buf + (disk.lba[i] - lba) * 512, disk.data[i], 512);
+    }
+    return disk.bad_lba >= lba && disk.bad_lba < lba + count;
+}
+
+static void put16(kam_u8 *p, kam_u32 v) {
+    p[0] = (kam_u8)v;
+    p[1] = (kam_u8)(v >> 8);
+}
+
+static void put32(kam_u8 *p, kam_u32 v) {
+    put16(p, v);
+    put16(p + 2, v >> 16);
+}
+
+/* Boot sectors from the FAT specification, one sector per cluster.
+ * FAT16: FATs at 1 and 18, root at 35, data at 36, 4200 clusters.
+ * FAT32: FAT at 32, data at 545, 65600 clusters, root in cluster 2. */
+static kam_u8 *boot_sector(int fat32) {
+    kam_u8 *b;
+    memset(&disk, 0, sizeof(disk));
+    b = sec(VOL);
+    put16(b + 11, 512);
+    b[13] = 1;
+    put16(b + 14, fat32 ? 32 : 1);
+    b[16] = fat32 ? 1 : 2;
+    put16(b + 17, fat32 ? 0 : 16);
+    put16(b + 19, fat32 ? 0 : 36 + 4200);
+    put16(b + 22, fat32 ? 0 : 17);
+    put32(b + 32, fat32 ? 32 + 513 + 65600 : 0);
+    put32(b + 36, fat32 ? 513 : 0);
+    put32(b + 44, fat32 ? 2 : 0);
+    b[510] = 0x55;
+    b[511] = 0xAA;
+    return b;
+}
+
+static kam_u8 *cluster(int fat32, kam_u32 c) {
+    return sec(VOL + (fat32 ? 545 : 36) + c - 2);
+}
+
+static void link_to(int fat32, kam_u32 c, kam_u32 next) {
+    if (fat32)
+        put32(sec(VOL + 32 + c / 128) + c % 128 * 4, next | 0xA0000000u);
+    else
+        put16(sec(VOL + 1 + c / 256) + c % 256 * 2, next);
+}
+
+static void short_rec(kam_u8 *r, const char *name11, kam_u8 attr, kam_u32 c,
+                      kam_u32 size) {
+    memcpy(r, name11, 11);
+    r[11] = attr;
+    put16(r + 20, c >> 16);
+    put16(r + 26, c);
+    put32(r + 28, size);
+}
+
+/* One long-name record: number n (with 0x40 on the last), 13 characters. */
+static void long_rec(kam_u8 *r, kam_u8 n, const char *part, kam_u8 sum) {
+    static const int at[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+    size_t i, len = strlen(part);
+    memset(r, 0, 32);
+    r[0] = n;
+    r[11] = 0x0F;
+    r[13] = sum;
+    for (i = 0; i < 13; i++) /* a zero ends the name, 0xFFFF fills up */
+        put16(r + at[i], i > len ? 0xFFFFu : (kam_u8)part[i]);
+}
+
+/* \KAM\KERNEL-6.18-LTS.ELF (short name KERNEL~1.ELF), 1000 bytes in the
+ * clusters 5 and 9. The root holds a volume label named KAM first. */
+static void fat_volume(int fat32) {
+    kam_u32 end = fat32 ? 0x0FFFFFFFu : 0xFFFFu;
+    kam_u8 *root, *dir;
+    boot_sector(fat32);
+    root = fat32 ? cluster(1, 2) : sec(VOL + 35);
+    short_rec(root, "KAM        ", 0x08, 0, 0);
+    short_rec(root + 32, "KAM        ", 0x10, 3, 0);
+    if (fat32)
+        link_to(1, 2, end);
+    link_to(fat32, 3, end);
+    dir = cluster(fat32, 3);
+    /* 0x9D: checksum of "KERNEL~1ELF" by the formula of the spec. */
+    long_rec(dir, 0x42, "TS.ELF", 0x9D);
+    long_rec(dir + 32, 0x01, "kernel-6.18-L", 0x9D);
+    short_rec(dir + 64, "KERNEL~1ELF", 0x20, 5, 1000);
+    link_to(fat32, 5, 9);
+    link_to(fat32, 9, end);
+    memset(cluster(fat32, 5), 'a', 512);
+    memset(cluster(fat32, 9), 'b', 512);
+}
+
+static kam_fat_status_t fat_find(const char *path, kam_fat_file_t *f) {
+    kam_char16 wide[64];
+    kam_usize i;
+    for (i = 0; path[i]; i++)
+        wide[i] = (kam_char16)path[i];
+    wide[i] = 0;
+    return kam_fat_find(&fat, wide, f);
+}
+
+static kam_fat_status_t fat_mount(void) {
+    return kam_fat_mount(&fat, disk_read, 0, VOL);
+}
+
+static void test_fat_files(int fat32) {
+    kam_fat_file_t f;
+    kam_u8 *buf = malloc(1024); /* AddressSanitizer guards its end */
+    CHECK(buf != NULL);
+    fat_volume(fat32);
+    CHECK(fat_mount() == KAM_FAT_OK);
+    CHECK(fat_find("\\kam\\Kernel-6.18-lts.elf", &f) == KAM_FAT_OK);
+    CHECK(f.size == 1000);
+    CHECK(kam_fat_read(&fat, &f, buf) == KAM_FAT_OK);
+    CHECK(buf[0] == 'a' && buf[511] == 'a' && buf[512] == 'b' &&
+          buf[999] == 'b');
+    CHECK(fat_find("\\KAM\\KERNEL~1.ELF", &f) == KAM_FAT_OK);
+    CHECK(fat_find("\\KAM\\KERNEL-6.18", &f) == KAM_FAT_MISSING);
+    CHECK(fat_find("\\KAM\\KERNEL-6.18-LTS.ELF.OLD", &f) == KAM_FAT_MISSING);
+    CHECK(fat_find("\\KAM", &f) == KAM_FAT_MISSING); /* no file */
+    short_rec(cluster(fat32, 5), "X          ", 0x20, 9, 1);
+    CHECK(fat_find("\\KAM\\KERNEL~1.ELF\\X", &f) == KAM_FAT_MISSING);
+
+    cluster(fat32, 3)[13] ^= 1; /* long name of another file */
+    cluster(fat32, 3)[32 + 13] ^= 1;
+    CHECK(fat_find("\\KAM\\KERNEL-6.18-LTS.ELF", &f) == KAM_FAT_MISSING);
+    CHECK(fat_find("\\KAM\\KERNEL~1.ELF", &f) == KAM_FAT_OK);
+
+    link_to(fat32, 5, 0); /* the chain runs into a free cluster */
+    CHECK(fat_mount() == KAM_FAT_OK);
+    CHECK(kam_fat_read(&fat, &f, buf) == KAM_FAT_BROKEN);
+    link_to(fat32, 5, 0x0FFFFFF0u); /* and out of the volume */
+    CHECK(fat_mount() == KAM_FAT_OK);
+    CHECK(kam_fat_read(&fat, &f, buf) == KAM_FAT_BROKEN);
+    free(buf);
+}
+
+/* A directory chain that runs in a circle must end, and a read error must
+ * not look like a missing file: KAM.INI may hold a password. */
+static void test_fat_directories(int fat32) {
+    kam_fat_file_t f;
+    kam_u32 i;
+    fat_volume(fat32);
+    for (i = 0; i < 16; i++)
+        short_rec(cluster(fat32, 3) + i * 32, "OTHER   BIN", 0x20, 5, 1);
+    link_to(fat32, 3, 3);
+    CHECK(fat_mount() == KAM_FAT_OK);
+    CHECK(fat_find("\\KAM\\KAM.INI", &f) == KAM_FAT_BROKEN);
+    fat_volume(fat32);
+    disk.bad_lba = VOL + (fat32 ? 545 : 36) + 1;
+    CHECK(fat_mount() == KAM_FAT_OK);
+    CHECK(fat_find("\\KAM\\KAM.INI", &f) == KAM_FAT_BROKEN);
+}
+
+static void test_fat_boot_sector(void) {
+    boot_sector(0)[13] = 3; /* no power of two */
+    put16(sec(VOL) + 19, 36 + 3 * 4200);
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    boot_sector(0)[13] = 0;
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    boot_sector(0)[16] = 0; /* no FAT */
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    boot_sector(0)[12] = 4; /* 1024-byte sectors */
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    boot_sector(0)[511] = 0;
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    put16(boot_sector(0) + 19, 36 + 4000); /* FAT12 */
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    put16(boot_sector(0) + 19, 30); /* ends before its data */
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    put16(boot_sector(0) + 22, 16); /* FAT too short for the clusters */
+    put16(sec(VOL) + 19, 34 + 4200);
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    put32(boot_sector(1) + 44, 1); /* no such root cluster */
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+    put32(boot_sector(1) + 36, 0xFFFFFFFFu); /* sums must not wrap */
+    CHECK(fat_mount() == KAM_FAT_BROKEN);
+}
+
+static void test_fat(void) {
+    int fat32;
+    for (fat32 = 0; fat32 < 2; fat32++) {
+        test_fat_files(fat32);
+        test_fat_directories(fat32);
+    }
+    test_fat_boot_sector();
+}
+
+static void test_memmap_top(void) {
+    static kam_memmap_t map;
+    memset(&map, 0, sizeof(map));
+    CHECK(kam_memmap_add(&map, 0, 0x9F000, KAM_MEM_FREE, 0));
+    CHECK(kam_memmap_add(&map, 0x100000, 0x700000, KAM_MEM_FREE, 0));
+    CHECK(kam_memmap_add(&map, 0x800000, 0x800000, 2, 0));
+    CHECK(kam_memmap_add(&map, 0x3FF00000, 0x200000, KAM_MEM_FREE, 0));
+    CHECK(kam_memmap_top(&map, 0x1800, 0x100000, 0x40000000) == 0x3FFFE000);
+    CHECK(kam_memmap_top(&map, 0x200000, 0x100000, 0x40000000) == 0x600000);
+    CHECK(kam_memmap_top(&map, 0x700001, 0x100000, 0x40000000) == 0);
+    CHECK(kam_memmap_top(&map, 0x1000, 0x100000, 0x200000) == 0x1FF000);
+    memset(&map, 0, sizeof(map)); /* room for 4KB, but not on a page */
+    CHECK(kam_memmap_add(&map, 0x100800, 0x1000, KAM_MEM_FREE, 0));
+    CHECK(kam_memmap_top(&map, 0x1000, 0x100000, 0x40000000) == 0);
+}
+
 int main(void) {
     test_acpi();
+    test_fat();
+    test_memmap_top();
     test_console();
     test_sha();
     test_elf();

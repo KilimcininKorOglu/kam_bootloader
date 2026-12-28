@@ -2,7 +2,7 @@
 #define KAM_BIOS_CONSOLE_H
 
 /* Dual console for the 64-bit BIOS payload: VGA text buffer + COM1 serial.
- * No libc, no BSS reliance (cursor is assigned at init, never zero-assumed). */
+ * No libc. */
 
 #include "types.h"
 #include "bios_addrs.h"
@@ -36,20 +36,29 @@ static inline void kam_vga_clear(void) {
     kam_vga_col = 0;
 }
 
+/* Next line. At the bottom every line moves up by one. */
+static inline void kam_vga_newline(void) {
+    kam_u32 i;
+    kam_vga_col = 0;
+    if (kam_vga_row + 1 < KAM_VGA_ROWS) {
+        kam_vga_row++;
+        return;
+    }
+    for (i = 0; i < KAM_VGA_COLS * (KAM_VGA_ROWS - 1); i++)
+        KAM_VGA_BASE[i] = KAM_VGA_BASE[i + KAM_VGA_COLS];
+    for (; i < KAM_VGA_COLS * KAM_VGA_ROWS; i++)
+        KAM_VGA_BASE[i] = (kam_u16)0x0720;
+}
+
 static inline void kam_vga_putc(char c) {
     if (c == '\n') {
-        kam_vga_col = 0;
-        if (kam_vga_row + 1 < KAM_VGA_ROWS)
-            kam_vga_row++;
+        kam_vga_newline();
         return;
     }
     KAM_VGA_BASE[(kam_u32)kam_vga_row * KAM_VGA_COLS + kam_vga_col] =
         (kam_u16)(0x0700u | (kam_u8)c);
-    if (++kam_vga_col >= KAM_VGA_COLS) {
-        kam_vga_col = 0;
-        if (kam_vga_row + 1 < KAM_VGA_ROWS)
-            kam_vga_row++;
-    }
+    if (++kam_vga_col >= KAM_VGA_COLS)
+        kam_vga_newline();
 }
 
 static inline void kam_cons_init(void) {

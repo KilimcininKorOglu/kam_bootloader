@@ -123,6 +123,8 @@ piksellerini doğrular.
 | `test-bios-32bit`                       | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
 | `test-bios-badaddr`                     | BIOS; 1MB altına, eşlenen 1GB'ın üstüne veya RAM dışına yerleşen çekirdeği reddeder                                                                |
 | `test-bios-bigmap`                      | Çok fazla girdisi olan bellek haritası BIOS açılışını durdurur                                                                                     |
+| `test-bios-config`, `test-bios-bigfile` | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
+| `test-bios-pwd`, `test-bios-pwdbad`     | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
 | `test-noacpi-aa64`                      | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
 | `complexity`                            | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
@@ -178,8 +180,9 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
 - Çalışamayacak bir parola ayarı (bozuk özet, yanlış yazılmış anahtar)
   açılışı bir mesajla durdurur. Okunamayan veya 8192 bayttan büyük bir
   `KAM.INI` de açılışı durdurur. Dosyayı başka bir sistemden düzeltin.
-- Parola yalnızca UEFI yolunu korur. BIOS yolu `KAM.INI` dosyasını
-  okumaz ve kendi çekirdeğini parola sormadan başlatır.
+- Aynı dosya UEFI ve BIOS'ta aynı parolayla çalışır. BIOS yolu yalnızca
+  `[kernel]` girdilerini başlatır, diğerleri için mesaj gösterir. MBR
+  diskte ilk FAT16 veya FAT32 bölümünü, CD'de FAT açılış imajını okur.
 - ESP'ye yazabilen herkes parola satırlarını silebilir.
 
 ## İmaj üreticiler
@@ -189,8 +192,10 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
   için bölümsüz superfloppy). Salt Python'dur, mtools gerekmez.
 - `tools/mkiso.py`: El Torito kataloğu taşıyan en küçük ISO9660 imajı;
   hem BIOS hem EFI açılış yolunu içerir.
-- `tools/mkusb.py`: USB bellek imajı: MBR + hizalama boşluğunda BIOS
-  yükü + 1. bölümde ESP birimi; tek imaj hem BIOS hem UEFI ile açılır.
+- `tools/mkusb.py`: USB bellek imajı: MBR + hizalama boşluğunda stage2 +
+  1. bölümde tek bir FAT birimi (`mkesp.py --superfloppy`). BIOS ve UEFI
+  aynı `KAM.INI` dosyasını ve çekirdekleri buradan okur. `make usb-img`
+  örnek bir imaj üretir: `build/usb.img`.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:
   testlerin kullandığı host tarafı inceleyiciler (ISO listeleme,
   FAT yapısal denetimi, dosya çıkarma).

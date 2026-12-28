@@ -1,6 +1,7 @@
 ; KAM BIOS stage2 trampoline. Loaded by the MBR at 0x8000.
 ; 16-bit real mode -> A20 -> E820 map -> protected mode -> paging ->
 ; 64-bit long mode -> call kam_bios_main (C payload at 0x8800).
+; bios_call64 goes the whole way back for one BIOS interrupt.
 ; nasm -f bin, padded to exactly 2048 bytes (TIMES).
 ; Fixed addresses mirror include/kam/bios_addrs.h.
 
@@ -25,6 +26,7 @@ entry:
     mov sp, 0x7000
     sti
     cld
+    mov [drive], dl
 
     call serial_init
     mov si, msg_stage2
@@ -238,16 +240,61 @@ e820_probe:
     popad
     ret
 
+; Second half of bios_call64: one interrupt with the registers of regs.
+; CS stays 0, so [cs:...] works whatever the BIOS leaves in DS.
+pm16:
+    mov ax, 0x30             ; 64KB limits, as real mode wants them
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov eax, cr0
+    and eax, ~1
+    mov cr0, eax
+    jmp 0x0000:.real
+.real:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov sp, 0x7000
+    lidt [ivt_ptr]
+    mov eax, [regs + 0]
+    mov ebx, [regs + 4]
+    mov ecx, [regs + 8]
+    mov edx, [regs + 12]
+    mov esi, [regs + 16]
+    mov edi, [regs + 20]
+    sti
+int_op:
+    int 0                    ; bios_call64 writes the number
+    mov [cs:regs + 0], eax   ; mov leaves the flags alone
+    mov [cs:regs + 4], ebx
+    mov [cs:regs + 8], ecx
+    mov [cs:regs + 12], edx
+    mov [cs:regs + 16], esi
+    mov [cs:regs + 20], edi
+    pushfd
+    pop dword [cs:regs + 24]
+    cli
+    cld
+    xor ax, ax
+    mov ds, ax
+    lgdt [gdt_ptr]           ; a BIOS may load its own for a disk call
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp 0x08:long_on
+
 ; ---------------- 32-bit ----------------
 BITS 32
 pm32:
     mov ax, 0x10
     mov ds, ax
     mov es, ax
-    mov fs, ax
-    mov gs, ax
-    mov ss, ax
-    mov esp, 0x7000
 
     ; Clear 3 paging pages at 0x10000.
     xor eax, eax
@@ -269,6 +316,16 @@ pm32:
     add eax, 0x200000
     add edi, 8
     loop .pd
+
+; Paging and long mode on, then go on at [resume].
+long_on:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, 0x7000
 
     ; PAE + load PML4.
     mov eax, cr4
@@ -296,8 +353,20 @@ pm32:
 
     jmp dword 0x18:long64
 
+; First half of the way back: paging and long mode off.
+long_off:
+    mov eax, cr0
+    and eax, 0x7FFFFFFF
+    mov cr0, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    and eax, ~(1 << 8)
+    wrmsr
+    jmp 0x28:pm16
+
 ; ---------------- 64-bit ----------------
 BITS 64
+DEFAULT ABS                  ; everything here is below 64KB
 long64:
     mov ax, 0x20
     mov ds, ax
@@ -305,13 +374,53 @@ long64:
     mov fs, ax
     mov gs, ax
     mov ss, ax
+    jmp [resume]
+
+; kam_bios_main(call, drive), System V: RDI, RSI.
+first64:
     mov rsp, STACK64
+    mov edi, bios_call64
+    movzx esi, byte [drive]
     mov rax, PAYLOAD
     call rax
 .halt:
     cli
     hlt
     jmp .halt
+
+; void call(kam_bios_regs_t *regs [RDI], u32 interrupt [ESI])
+bios_call64:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    push rdi
+    mov [saved_rsp], rsp
+    mov [int_op + 1], sil
+    mov rsi, rdi
+    mov edi, regs
+    mov ecx, 7
+    cld
+    rep movsd
+    mov qword [resume], .back
+    push 0x08
+    push long_off
+    o64 retf
+.back:
+    mov rsp, [saved_rsp]
+    pop rdi
+    mov esi, regs
+    mov ecx, 7
+    rep movsd
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
 
 ; ---------------- data ----------------
 BITS 16
@@ -322,9 +431,20 @@ gdt:
     dq 0x00CF92000000FFFF   ; 0x10 data32
     dq 0x00209A0000000000   ; 0x18 code64
     dq 0x0000920000000000   ; 0x20 data64
+    dq 0x00009A000000FFFF   ; 0x28 code16
+    dq 0x000092000000FFFF   ; 0x30 data16
 gdt_ptr:
-    dw 8 * 5 - 1
+    dw 8 * 7 - 1
     dd gdt
+ivt_ptr:                     ; real-mode interrupt table
+    dw 0x3FF
+    dd 0
+
+align 8
+resume:    dq first64
+saved_rsp: dq 0
+regs:      times 7 dd 0      ; kam_bios_regs_t
+drive:     db 0
 
 msg_stage2: db 'KAM stage2', 10, 0
 msg_no64:   db 'KAM: no 64-bit CPU, halting', 10, 0

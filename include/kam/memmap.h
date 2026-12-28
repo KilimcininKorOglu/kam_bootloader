@@ -85,4 +85,24 @@ static inline int kam_memmap_holds(const kam_memmap_t *map, kam_u64 base,
     return 0;
 }
 
+/* Highest page-aligned address where len bytes of free RAM lie between
+ * start and end. 0 = there is no such place. */
+static inline kam_u64 kam_memmap_top(const kam_memmap_t *map, kam_u64 len,
+                                     kam_u64 start, kam_u64 end) {
+    kam_u64 best = 0;
+    kam_u32 i;
+    for (i = 0; i < map->count; i++) {
+        const kam_mementry_t *e = &map->entries[i];
+        kam_u64 lo = e->base > start ? e->base : start;
+        kam_u64 hi = e->base + e->len < end ? e->base + e->len : end;
+        kam_u64 at;
+        if (e->type != KAM_MEM_FREE || hi < lo || hi - lo < len)
+            continue;
+        at = (hi - len) & ~(kam_u64)4095u;
+        if (at >= lo && at > best)
+            best = at;
+    }
+    return best;
+}
+
 #endif

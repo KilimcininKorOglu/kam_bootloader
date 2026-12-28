@@ -116,6 +116,8 @@ make run-aa64
 | `test-bios-32bit`                       | A CPU without long mode gets a message                                                                                     |
 | `test-bios-badaddr`                     | BIOS refuses kernels below 1MB, above the mapped 1GB or outside RAM                                                        |
 | `test-bios-bigmap`                      | A memory map with too many entries stops the BIOS boot                                                                     |
+| `test-bios-config`, `test-bios-bigfile` | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
+| `test-bios-pwd`, `test-bios-pwdbad`     | BIOS password: right, wrong and broken                                                                                     |
 | `test-noacpi-aa64`                      | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
 | `complexity`                            | No function above cyclomatic complexity 10                                                                                 |
 
@@ -170,8 +172,10 @@ itself is never written anywhere.
 - A password setting that cannot work (a damaged hash, a misspelled key)
   stops the boot with a message. So does a `KAM.INI` that cannot be read
   or is larger than 8192 bytes. Repair the file from another system.
-- The password protects the UEFI path only. The BIOS path does not read
-  `KAM.INI` and starts its built-in kernel without a question.
+- The same file works on UEFI and BIOS, with the same password. The BIOS
+  path starts `[kernel]` entries only and says so for the others. It
+  reads the first FAT16 or FAT32 partition of an MBR disk, or the FAT
+  boot image of a CD.
 - Anyone who can write to the ESP can remove the password lines.
 
 ## Image builders
@@ -181,9 +185,10 @@ itself is never written anywhere.
   El Torito EFI boot images). Pure Python, no mtools.
 - `tools/mkiso.py`: minimal ISO9660 image with El Torito catalog,
   carrying both a BIOS boot path and an EFI boot image.
-- `tools/mkusb.py`: USB stick image: MBR + BIOS payload in the
-  alignment gap + ESP volume in partition 1, so one image boots
-  both BIOS and UEFI.
+- `tools/mkusb.py`: USB stick image: MBR + stage2 in the alignment gap +
+  one FAT volume (`mkesp.py --superfloppy`) in partition 1. BIOS and
+  UEFI read the same `KAM.INI` and kernels from it. `make usb-img`
+  builds an example, `build/usb.img`.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:
   host-side inspectors used by the tests (ISO listing, FAT structural
   audit, file extraction).

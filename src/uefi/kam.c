@@ -14,7 +14,8 @@
 #include "kam/config.h"
 #include "kam/gop.h"
 #include "kam/linux.h"
-#include "kam/sha256.h"
+#include "kam/menu.h"
+#include "kam/password.h"
 #include "kam/bootlog.h"
 #include "kam/acpi.h"
 #include "kam/devpath.h"
@@ -32,8 +33,6 @@
 #define KAM_MAP_SPARE 8192u        /* map growth between read and exit */
 #define KAM_FILE_MAX (1u << 30)    /* 1GB sanity cap on file size */
 #define KAM_CONFIG_MAX 8192u
-#define KAM_PW_CHARS 64u
-#define KAM_PW_TRIES 3
 
 static kam_memmap_t kam_map;
 /* EFI_FILE_INFO: 80 bytes + a name of up to 255 characters. */
@@ -55,20 +54,6 @@ static const kam_char16 KAM_INI_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0};
 
 /* ---------------- helpers ---------------- */
-
-/* Upper-case ASCII, everything else as it is. */
-static kam_char16 kam_fold(kam_char16 c) {
-    return (kam_char16)(c >= 'a' && c <= 'z' ? c - 32 : c);
-}
-
-static int kam_path_eq(const kam_char16 *a, const kam_char16 *b) {
-    kam_usize i;
-    for (i = 0; kam_fold(a[i]) == kam_fold(b[i]); i++) {
-        if (kam_fold(a[i]) == 0)
-            return 1;
-    }
-    return 0;
-}
 
 static kam_usize kam_strlen16(const kam_char16 *s) {
     kam_usize n = 0;
@@ -94,19 +79,6 @@ static void kam_free(kam_boot_services_t *bs, void *p) {
 
 /* ---------------- menu ---------------- */
 
-static const char *kam_kind_name(kam_entry_kind_t kind) {
-    switch (kind) {
-    case KAM_ENTRY_ELF:
-        return " [elf]\n";
-    case KAM_ENTRY_EFI:
-        return " [efi]\n";
-    case KAM_ENTRY_ISO:
-        return " [iso]\n";
-    default:
-        return " [linux]\n";
-    }
-}
-
 static void kam_menu_print(kam_usize count) {
     kam_usize i;
     for (i = 0; i < count; i++) {
@@ -117,17 +89,6 @@ static void kam_menu_print(kam_usize count) {
         kam_log(kam_cfg.entries[i].label);
         kam_log(kam_kind_name(kam_cfg.entries[i].kind));
     }
-}
-
-/* Entry index for a menu key, count when the key selects nothing. */
-static kam_usize kam_menu_key(kam_char16 c, kam_usize count) {
-    kam_usize sel = count;
-    c = kam_fold(c);
-    if (c >= '1' && c <= '9')
-        sel = (kam_usize)(c - '1');
-    else if (c >= 'A' && c <= 'Z')
-        sel = (kam_usize)(9 + c - 'A');
-    return sel < count ? sel : count;
 }
 
 /* Poll the keyboard for timeout seconds. Returns the default at the end. */
@@ -308,30 +269,9 @@ static kam_usize kam_read_password(kam_system_table_t *st, char *pw) {
         }
         if (key.unicode == '\r')
             return len;
-        if (key.unicode == '\b' && len > 0)
-            len--;
-        if (key.unicode >= 32 && key.unicode <= 126 &&
-            len + 1 < KAM_PW_CHARS) {
-            pw[len++] = (char)key.unicode;
+        if (kam_password_key_in(pw, &len, key.unicode))
             kam_log_conout("*");
-        }
     }
-}
-
-/* SHA-256(salt + pw) against the KAM.INI hash, constant-time compare. */
-static int kam_password_ok(const char *pw, kam_usize len) {
-    kam_u8 salted[KAM_SALT_CHARS + KAM_PW_CHARS];
-    kam_u8 digest[32];
-    kam_usize n = 0, i;
-    while (kam_cfg.pw_salt[n] && n + 1 < KAM_SALT_CHARS) {
-        salted[n] = (kam_u8)kam_cfg.pw_salt[n];
-        n++;
-    }
-    for (i = 0; i < len; i++)
-        salted[n++] = (kam_u8)pw[i];
-    kam_sha256_once(salted, n, digest);
-    kam_wipe(salted, sizeof(salted));
-    return kam_ct_eq(digest, kam_cfg.pw_hash, 32);
 }
 
 /* Boot password gate: 3 tries, then halt (returning would fall through
@@ -348,7 +288,7 @@ static void kam_password_gate(kam_system_table_t *st) {
         char pw[KAM_PW_CHARS];
         int ok;
         kam_log("Password: ");
-        ok = kam_password_ok(pw, kam_read_password(st, pw));
+        ok = kam_password_ok(&kam_cfg, pw, kam_read_password(st, pw));
         kam_wipe(pw, sizeof(pw));
         kam_log("\n");
         if (ok)

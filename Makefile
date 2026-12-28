@@ -10,18 +10,23 @@ QEMU_AA64_FW ?= /opt/homebrew/share/qemu/edk2-aarch64-code.fd
 LLVM_OBJCOPY := $(LLVM)/llvm-objcopy
 
 CC_BIOS  := $(LLVM)/clang --target=x86_64-unknown-linux-gnu
-BCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
+# -Os: stage2 has 30KB.
+BCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector -fno-pic \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
-            -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
+            -mno-red-zone -Wall -Wextra -Os -Iinclude -c
 BIOS_HEADERS := include/kam/types.h include/kam/memmap.h \
-                include/kam/bios_addrs.h include/kam/bios_console.h \
-                include/kam/elf.h
+                include/kam/bios_addrs.h include/kam/bios_call.h \
+                include/kam/bios_console.h include/kam/cpu.h \
+                include/kam/elf.h include/kam/fat.h include/kam/menu.h \
+                include/kam/password.h include/kam/config.h \
+                include/kam/scan.h include/kam/efi.h include/kam/sha256.h
 KAM_HEADERS := include/kam/efi.h include/kam/types.h include/kam/console.h \
                include/kam/memmap.h include/kam/elf.h include/kam/raw_serial.h \
                include/kam/scan.h include/kam/iso.h include/kam/config.h \
                include/kam/gop.h include/kam/linux.h \
                include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h \
-               include/kam/acpi.h include/kam/devpath.h include/kam/ramdisk.h
+               include/kam/acpi.h include/kam/devpath.h include/kam/ramdisk.h \
+               include/kam/menu.h include/kam/password.h
 KERN_HEADERS := include/kam/types.h include/kam/memmap.h \
                 include/kam/elf.h include/kam/raw_serial.h
 
@@ -31,7 +36,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -41,7 +46,8 @@ test-all: test-bios unittest complexity check-msvc \
   test-linux-x64 test-gop-x64 test-cd-bios test-cd-efi test-usb-bios \
   test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 \
   test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit \
-  test-bios-badaddr test-bios-bigmap \
+  test-bios-badaddr test-bios-bigmap test-bios-config test-bios-bigfile \
+  test-bios-pwd test-bios-pwdbad \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64
@@ -67,7 +73,7 @@ check-uefi:
 	  -Iinclude --target=aarch64-unknown-windows src/uefi/kam.c && echo "UEFI aa64 syntax OK"
 
 # MSVC-compat check (clang-cl, compile only, objects discarded).
-# stage2_main.c is x86-only by design, hence absent from the aa64 list.
+# src/bios is x86-only by design, hence absent from the aa64 list.
 # clang-cl is clang in cl mode; Debian and Ubuntu install no plain clang-cl.
 CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
 CL_X64 := $(CLANG_CL) /c /Iinclude --target=x86_64-windows
@@ -77,7 +83,7 @@ CL_SRCS_X64 := src/uefi/kam.c src/uefi/scan.c src/uefi/iso.c \
                src/uefi/sha256.c src/uefi/bootlog.c src/uefi/ramdisk.c \
                src/uefi/hello.c \
                src/uefi/hello2.c src/uefi/hello3.c src/linux/vmlinuz.c \
-               src/bios/stage2_main.c
+               src/bios/stage2_main.c src/bios/disk.c src/bios/fat.c
 CL_SRCS_AA64 := src/uefi/kam.c src/uefi/linux.c src/kernel/kam_kernel.c \
                 src/linux/vmlinuz.c
 
@@ -274,9 +280,8 @@ test-iso-x64: esp
 $(BUILD)/esp_hello.img: $(BUILD)/HELLOX64.EFI
 	python3 tools/mkesp.py --out $@ --force --sectors 16384 --superfloppy --x64 $<
 
-$(BUILD)/hello.iso: bios $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf $(BUILD)/mbr_cd.bin $(BUILD)/esp_hello.img
-	python3 tools/mkiso.py --bootable --out $@ \
-	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel-x64.elf \
+$(BUILD)/hello.iso: $(BUILD)/stage2.bin $(BUILD)/mbr_cd.bin $(BUILD)/esp_hello.img
+	python3 tools/mkiso.py --bootable --out $@ --stage2 $(BUILD)/stage2.bin \
 	  --mbr $(BUILD)/mbr_cd.bin --efiimg $(BUILD)/esp_hello.img
 
 $(BUILD)/esp_isoboot.img: uefi-x64 $(BUILD)/hello.iso
@@ -473,8 +478,10 @@ complexity:
 	@echo "complexity: every function is at 10 or below"
 
 # --- Host unit tests (pure logic + image structure, no firmware)
-$(BUILD)/unittest: tests/unittest.c src/uefi/iso.c src/uefi/config.c src/uefi/sha256.c include/kam/*.h
-	cc -I include tests/unittest.c src/uefi/iso.c src/uefi/config.c src/uefi/sha256.c -o $@ \
+UNIT_SRCS := tests/unittest.c src/uefi/iso.c src/uefi/config.c \
+             src/uefi/sha256.c src/bios/fat.c
+$(BUILD)/unittest: $(UNIT_SRCS) include/kam/*.h
+	cc -I include $(UNIT_SRCS) -o $@ \
 	  -g -fsanitize=address -fno-sanitize-recover=all -Wall -Wextra
 
 unittest: testiso esp $(BUILD)/unittest
@@ -622,9 +629,8 @@ $(BUILD)/esp_cd.img: uefi-x64 kernel-x64
 	python3 tools/mkesp.py --out $@ --force --sectors 16384 --superfloppy --x64 $(BUILD)/BOOTX64.EFI \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF
 
-$(BUILD)/cd.iso: testiso bios $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf $(BUILD)/mbr_cd.bin $(BUILD)/esp_cd.img
-	python3 tools/mkiso.py --bootable --out $@ \
-	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel-x64.elf \
+$(BUILD)/cd.iso: $(BUILD)/stage2.bin $(BUILD)/mbr_cd.bin $(BUILD)/esp_cd.img
+	python3 tools/mkiso.py --bootable --out $@ --stage2 $(BUILD)/stage2.bin \
 	  --mbr $(BUILD)/mbr_cd.bin --efiimg $(BUILD)/esp_cd.img
 
 test-cd-bios: $(BUILD)/cd.iso
@@ -639,11 +645,16 @@ test-cd-efi: $(BUILD)/cd.iso
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive file=$(BUILD)/cd.iso,media=cdrom -nographic -net none
 
-# --- Bootable USB stick (MBR table + gap payload + ESP partition)
-$(BUILD)/usb.img: bios-img esp
+# --- Bootable USB stick (MBR + stage2 + one FAT volume for BIOS and UEFI)
+$(BUILD)/esp_usb.img: uefi-x64 kernel-x64 hello-x64
+	python3 tools/mkesp.py --out $@ --force --superfloppy --x64 $(BUILD)/BOOTX64.EFI \
+	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/HELLOX64.EFI:KAM/HELLO.EFI
+
+usb-img: $(BUILD)/usb.img
+$(BUILD)/usb.img: $(BUILD)/mbr.bin $(BUILD)/stage2.bin $(BUILD)/esp_usb.img
 	python3 tools/mkusb.py --mbr $(BUILD)/mbr.bin \
-	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel-x64.elf \
-	  --esp $(BUILD)/esp.img --out $@
+	  --stage2 $(BUILD)/stage2.bin --esp $(BUILD)/esp_usb.img --out $@
 
 test-usb-bios: $(BUILD)/usb.img
 	timeout 30 qemu-system-x86_64 -drive file=$(BUILD)/usb.img,format=raw,if=none,id=U \
@@ -700,16 +711,24 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 	$(LD_LLD) -T linker/kernel_aa64.ld -o $@ $(BUILD)/kam_kernel_aa64.o
 
 # --- BIOS stage2 chain: trampoline (nasm, fixed 2KB) + C payload (fixed 0x8800)
-$(BUILD)/kam_bios.o: src/bios/stage2_main.c $(BIOS_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_BIOS) $(BCFLAGS) src/bios/stage2_main.c -o $@
+# KAM.INI and SHA-256 are the same sources as in the UEFI build.
+BIOS_OBJS := $(BUILD)/stage2_main_bios.o $(BUILD)/disk_bios.o \
+             $(BUILD)/fat_bios.o $(BUILD)/config_bios.o $(BUILD)/sha256_bios.o
 
-$(BUILD)/payload.elf: $(BUILD)/kam_bios.o linker/bios_payload.ld
-	$(LD_LLD) -T linker/bios_payload.ld -o $@ $(BUILD)/kam_bios.o
+$(BUILD)/%_bios.o: src/bios/%.c $(BIOS_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_BIOS) $(BCFLAGS) $< -o $@
+
+$(BUILD)/%_bios.o: src/uefi/%.c $(BIOS_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_BIOS) $(BCFLAGS) $< -o $@
+
+# The linker script checks the size.
+$(BUILD)/payload.elf: $(BIOS_OBJS) linker/bios_payload.ld
+	$(LD_LLD) -T linker/bios_payload.ld -o $@ $(BIOS_OBJS)
 
 $(BUILD)/payload.bin: $(BUILD)/payload.elf
 	$(LLVM_OBJCOPY) -O binary $< $@
-	@sz=$$(wc -c < $@); test "$$sz" -le 6144 || (echo "payload too big: $$sz"; exit 1)
 
 $(BUILD)/stage2_tramp.bin: src/bios/stage2.asm
 	@mkdir -p $(BUILD)
@@ -719,21 +738,55 @@ $(BUILD)/stage2_tramp.bin: src/bios/stage2.asm
 $(BUILD)/stage2.bin: $(BUILD)/stage2_tramp.bin $(BUILD)/payload.bin
 	cat $(BUILD)/stage2_tramp.bin $(BUILD)/payload.bin > $@
 
-bios-img: bios $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf
-	@mkdir -p $(BUILD)
-	@sz=$$(wc -c < $(BUILD)/kernel-x64.elf); test "$$sz" -le 65536 || (echo "kernel too big: $$sz"; exit 1)
-	cp $(BUILD)/mbr.bin $(BUILD)/bios.img
-	dd if=$(BUILD)/stage2.bin of=$(BUILD)/bios.img bs=512 seek=1 conv=notrunc status=none
-	dd if=$(BUILD)/kernel-x64.elf of=$(BUILD)/bios.img bs=512 seek=17 conv=notrunc status=none
-	truncate -s 81920 $(BUILD)/bios.img
-	@echo "BIOS image: $(BUILD)/bios.img ($$(wc -c < $(BUILD)/bios.img) bytes)"
+# A disk that only the BIOS path can start: $(call bios_disk,NAME,EXTRAS)
+bios_disk = python3 tools/mkesp.py --out $(BUILD)/vol_$(1).img --force \
+	  --superfloppy --sectors 16384 $(2) && \
+	python3 tools/mkusb.py --mbr $(BUILD)/mbr.bin --stage2 $(BUILD)/stage2.bin \
+	  --esp $(BUILD)/vol_$(1).img --out $(BUILD)/$(1).img
+
+# Run it: $(call bios_run,NAME,EXPECT,KEYS)
+bios_run = python3 tools/drive_boot.py $(BUILD)/test_$(1).log 25 $(2) '$(3)' 20 -- \
+	  qemu-system-x86_64 -drive format=raw,file=$(BUILD)/$(1).img \
+	  -nographic -net none
+
+BIOS_PARTS := $(BUILD)/mbr.bin $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf
+
+bios-img: $(BUILD)/bios.img
+$(BUILD)/bios.img: $(BIOS_PARTS)
+	$(call bios_disk,bios,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF)
 
 test-bios: bios-img
-	timeout 20 qemu-system-x86_64 -drive format=raw,file=$(BUILD)/bios.img \
-	  -nographic -net none > $(BUILD)/test_bios.log 2>&1; \
-	grep -a -q "KAM-KERNEL-OK" $(BUILD)/test_bios.log && \
-	echo "PASS: BIOS path reached the kernel" || \
-	(echo "FAIL: no KAM-KERNEL output"; tr -d '\0' < $(BUILD)/test_bios.log | tail -n 12; exit 1)
+	$(call bios_run,bios,'KAM-KERNEL-OK')
+
+# The menu of testcfg.ini: its default entry is an EFI program, which the
+# BIOS path must refuse before it shows the menu again.
+test-bios-config: $(BIOS_PARTS) $(BUILD)/testcfg.ini
+	$(call bios_disk,bios_cfg,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/testcfg.ini:KAM/KAM.INI)
+	$(call bios_run,bios_cfg,'Select an entry.')
+	grep -a -q "1) Test Kernel Entry" $(BUILD)/test_bios_cfg.log
+	grep -a -q "this entry needs UEFI" $(BUILD)/test_bios_cfg.log
+	$(call bios_run,bios_cfg,'KAM-KERNEL-OK',1)
+
+# A kernel over 128KB under a long file name.
+test-bios-bigfile: $(BIOS_PARTS) $(BUILD)/kernel-big.elf $(BUILD)/testcfg-big.ini
+	$(call bios_disk,bios_big,\
+	  --extra $(BUILD)/kernel-big.elf:KAM/a-kernel-with-a-really-long-file-name-6.18.2.elf \
+	  --extra $(BUILD)/testcfg-big.ini:KAM/KAM.INI)
+	$(call bios_run,bios_big,'KAM-KERNEL-OK')
+
+test-bios-pwd: $(BIOS_PARTS) $(BUILD)/testpwd.ini
+	$(call bios_disk,bios_pwd,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/testpwd.ini:KAM/KAM.INI)
+	$(call bios_run,bios_pwd,'KAM-KERNEL-OK',kamboot\r)
+	$(call bios_run,bios_pwd,'access denied',wrong\r)
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_pwd.log
+
+test-bios-pwdbad: $(BIOS_PARTS) $(BUILD)/testpwdbad.ini
+	$(call bios_disk,bios_pwdbad,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/testpwdbad.ini:KAM/KAM.INI)
+	$(call bios_run,bios_pwdbad,'password setting is broken',1)
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_pwdbad.log
 
 # Kernels the BIOS path must refuse, one per rule: below 1MB (free RAM,
 # but the loader lives there), above the mapped 1GB (free RAM with 2GB
@@ -742,11 +795,10 @@ badaddr_low := 0x60000
 badaddr_unmapped := 0x50000000
 badaddr_noram := 0x10000000
 
-$(BUILD)/bios_bad_%.img: bios-img
+$(BUILD)/bios_bad_%.img: $(BIOS_PARTS)
 	$(LD_LLD) -T linker/kernel_x64.ld --defsym=KAM_BASE=$(badaddr_$*) \
 	  -o $(BUILD)/kernel_bad_$*.elf $(BUILD)/kam_kernel_x64.o
-	cp $(BUILD)/bios.img $@
-	dd if=$(BUILD)/kernel_bad_$*.elf of=$@ bs=512 seek=17 conv=notrunc status=none
+	$(call bios_disk,bios_bad_$*,--extra $(BUILD)/kernel_bad_$*.elf:KAM/KERNEL.ELF)
 
 bios_refuses = python3 tools/drive_boot.py $(BUILD)/test_bios_bad_$(1).log 20 \
 	  'kernel does not fit in free RAM' '' 1 -- \

@@ -125,6 +125,48 @@ class IsoImageTest(unittest.TestCase):
         self.assertIn('HELLO.TXT lba=22 size=14', listing.stdout)
 
 
+class UsbImageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.src = self.path('src.bin', b'K' * 5000)
+
+    def path(self, name: str, data: bytes = b'') -> str:
+        path = os.path.join(self.dir, name)
+        if data:
+            with open(path, 'wb') as f:
+                f.write(data)
+        return path
+
+    def mkusb(self, *esp_args: str) -> 'subprocess.CompletedProcess[str]':
+        esp = self.path('esp.img')
+        r = tool('mkesp.py', '--out', esp, '--sectors', '8192', '--extra',
+                 f'{self.src}:A.BIN', *esp_args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mbr = self.path('mbr.bin', b'\x90' * 100 + bytes(410) + b'\x55\xAA')
+        return tool('mkusb.py', '--mbr', mbr, '--stage2', self.src,
+                    '--esp', esp, '--out', self.path('usb.img'))
+
+    def test_partition_holds_the_volume_itself(self) -> None:
+        # The partition entry must point at a FAT boot sector, and its
+        # hidden sector count (FAT spec, offset 28) is the partition start.
+        r = self.mkusb('--superfloppy')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.path('usb.img'), 'rb') as f:
+            d = f.read()
+        start = struct.unpack_from('<I', d, 446 + 8)[0]
+        boot = d[start * SECTOR:(start + 1) * SECTOR]
+        self.assertEqual(boot[54:59], b'FAT16')
+        self.assertEqual(struct.unpack_from('<I', boot, 28)[0], start)
+
+    def test_disk_image_is_refused(self) -> None:
+        # A disk inside a partition: only some firmware looks two deep.
+        r = self.mkusb()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(self.path('usb.img')))
+
+
 class PasswordTest(unittest.TestCase):
     """The boot prompt takes ASCII 32-126, at most 63 characters. A password
     or salt outside that would lock its owner out."""

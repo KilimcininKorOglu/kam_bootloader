@@ -1,12 +1,49 @@
 /* KAM BIOS stage2 C payload. Runs in 64-bit long mode, entered from
- * stage2.asm. Freestanding, BSS-free by construction (fixed-address
- * concat has no loader to zero BSS, so all state is stack or assigned). */
+ * stage2.asm. Freestanding.
+ *
+ * Flow: find the FAT volume -> KAM.INI -> menu -> password -> ELF kernel.
+ * Only [kernel] entries can start here, the others need UEFI. */
 
 #include "kam/types.h"
 #include "kam/memmap.h"
 #include "kam/bios_addrs.h"
+#include "kam/bios_call.h"
 #include "kam/bios_console.h"
+#include "kam/config.h"
 #include "kam/elf.h"
+#include "kam/fat.h"
+#include "kam/menu.h"
+#include "kam/password.h"
+
+#define KAM_CONFIG_MAX 8192u
+#define KAM_FOREVER ~(kam_usize)0
+#define KAM_CD_SECTOR 4u /* in 512-byte sectors */
+#define KAM_EFI_PLATFORM 0xEFu
+
+static kam_disk_t kam_disk;
+static kam_fat_t kam_fat;
+static kam_config_t kam_cfg;
+static kam_u8 kam_sector[KAM_CD_SECTOR * KAM_FAT_SECTOR];
+static kam_u8 kam_ini[KAM_CONFIG_MAX];
+
+extern kam_u8 kam_bss_start[], kam_bss_end[]; /* linker/bios_payload.ld */
+
+static const kam_char16 KAM_INI_PATH[] = {
+    '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0};
+static const kam_char16 KAM_KERNEL_PATH[] = {
+    '\\', 'K', 'A', 'M', '\\', 'K', 'E', 'R', 'N',
+    'E',  'L', '.', 'E', 'L',  'F', 0};
+static const char KAM_KERNEL_LABEL[] = "KERNEL.ELF";
+
+static void kam_halt(const char *why) {
+    kam_puts(why);
+    for (;;)
+        kam_cpu_halt();
+}
+
+static const kam_memmap_t *kam_map(void) {
+    return (const kam_memmap_t *)KAM_E820_BASE;
+}
 
 static void kam_print_e820(const kam_memmap_t *map) {
     kam_u64 free_bytes = 0;
@@ -22,52 +59,285 @@ static void kam_print_e820(const kam_memmap_t *map) {
     kam_puts(" bytes\n");
 }
 
-/* Segments must stay clear of this loader and the staged file (all below
- * 1MB), inside the identity-mapped range, and in RAM the BIOS calls free.
- * Nothing else owns memory here, so nobody would report a conflict. */
-static int kam_segments_ok(const kam_memmap_t *map, const kam_seg_t *segs,
-                           kam_usize n) {
+/* ---------------- volume ---------------- */
+
+static kam_u32 kam_le32(const kam_u8 *p) {
+    return (kam_u32)p[0] | ((kam_u32)p[1] << 8) | ((kam_u32)p[2] << 16) |
+           ((kam_u32)p[3] << 24);
+}
+
+static int kam_mount(kam_u64 lba) {
+    return lba != 0 && kam_fat_mount(&kam_fat, kam_disk_read, &kam_disk,
+                                     lba) == KAM_FAT_OK;
+}
+
+/* First partition of the MBR that holds a FAT16 or FAT32 volume. */
+static int kam_mount_disk(void) {
+    const kam_u8 *p = kam_sector + 446;
+    int i;
+    if (kam_disk_read(&kam_disk, 0, 1, kam_sector))
+        return 0;
+    for (i = 0; i < 4; i++, p += 16) {
+        if (p[4] != 0 && kam_mount(kam_le32(p + 8)))
+            return 1;
+    }
+    return 0;
+}
+
+static int kam_read_cd(kam_u32 lba) {
+    return kam_disk_read(&kam_disk, (kam_u64)lba * KAM_CD_SECTOR,
+                         KAM_CD_SECTOR, kam_sector) == 0;
+}
+
+/* The UEFI boot image of the CD: a FAT volume that El Torito lists after a
+ * section header (0x90, or 0x91 for the last one) for platform 0xEF. */
+static int kam_mount_cd(void) {
+    kam_usize at;
+    if (!kam_read_cd(17) || !kam_read_cd(kam_le32(kam_sector + 71)))
+        return 0;
+    for (at = 64; at + 64 <= sizeof(kam_sector); at += 32) {
+        const kam_u8 *h = kam_sector + at;
+        if ((h[0] | 1) == 0x91 && h[1] == KAM_EFI_PLATFORM)
+            return kam_mount((kam_u64)kam_le32(h + 32 + 8) * KAM_CD_SECTOR);
+    }
+    return 0;
+}
+
+static void kam_open_volume(kam_bios_call_fn call, kam_u32 drive) {
+    if (kam_disk_open(&kam_disk, call, drive))
+        kam_halt("KAM: the BIOS cannot read the boot drive, halting\n");
+    if (!(kam_disk.ratio == 1 ? kam_mount_disk() : kam_mount_cd()))
+        kam_halt("KAM: no FAT volume on the boot drive, halting\n");
+}
+
+/* ---------------- entries ---------------- */
+
+/* The same rule as on UEFI: a file that exists but cannot be used may hold
+ * a password, so the boot stops instead of going on without it. */
+static void kam_load_config(void) {
+    kam_fat_file_t f;
+    kam_fat_status_t s = kam_fat_find(&kam_fat, KAM_INI_PATH, &f);
+    kam_config_parse(0, 0, &kam_cfg);
+    if (s == KAM_FAT_MISSING)
+        return;
+    if (s == KAM_FAT_OK && f.size > KAM_CONFIG_MAX)
+        kam_halt("KAM: KAM.INI is larger than 8192 bytes, halting\n");
+    if (s != KAM_FAT_OK || kam_fat_read(&kam_fat, &f, kam_ini) != KAM_FAT_OK)
+        kam_halt("KAM: KAM.INI unreadable, halting\n");
+    kam_config_parse(kam_ini, f.size, &kam_cfg);
+    if (kam_cfg.pw_error)
+        kam_halt("KAM: password setting is broken, halting\n");
+    kam_puts("KAM: config entries: ");
+    kam_put_u64(kam_cfg.count);
+    kam_puts(", values ignored: ");
+    kam_put_u64(kam_cfg.skipped);
+    kam_putc('\n');
+}
+
+/* \KAM\KERNEL.ELF needs no KAM.INI entry. */
+static void kam_add_default(void) {
+    kam_fat_file_t f;
+    kam_entry_t *e;
+    kam_usize i;
+    for (i = 0; i < kam_cfg.count; i++) {
+        if (kam_path_eq(kam_cfg.entries[i].path, KAM_KERNEL_PATH))
+            return;
+    }
+    if (i == KAM_SCAN_MAX ||
+        kam_fat_find(&kam_fat, KAM_KERNEL_PATH, &f) != KAM_FAT_OK)
+        return;
+    e = &kam_cfg.entries[kam_cfg.count++];
+    e->kind = KAM_ENTRY_ELF;
+    for (i = 0; KAM_KERNEL_PATH[i]; i++)
+        e->path[i] = KAM_KERNEL_PATH[i];
+    for (i = 0; KAM_KERNEL_LABEL[i]; i++)
+        e->label[i] = KAM_KERNEL_LABEL[i];
+}
+
+/* ---------------- keyboard and time ---------------- */
+
+/* ASCII of the next key, 0 when none waits. */
+static kam_u32 kam_key(void) {
+    kam_bios_regs_t r = {0x0100, 0, 0, 0, 0, 0, 0};
+    kam_disk.call(&r, 0x16);
+    if (r.flags & KAM_FLAG_ZF)
+        return 0;
+    r.eax = 0;
+    kam_disk.call(&r, 0x16);
+    return r.eax & 0xFFu;
+}
+
+static kam_u8 kam_rtc(kam_u8 reg) {
+    kam_cpu_outb(0x70, reg);
+    return kam_cpu_inb(0x71);
+}
+
+/* Seconds register of the clock chip. BIOS timer ticks get lost while the
+ * loader runs with interrupts off. */
+static kam_u8 kam_seconds(void) {
+    kam_u32 spin = 1000000;
+    while ((kam_rtc(0x0A) & 0x80) && --spin) { /* the clock is changing */
+    }
+    return kam_rtc(0);
+}
+
+/* Entry index after a key or timeout seconds. */
+static kam_usize kam_menu_wait(kam_usize timeout, kam_usize def) {
+    kam_u8 last = kam_seconds();
+    while (timeout > 0) {
+        kam_usize sel =
+            kam_menu_key((kam_char16)kam_key(), kam_cfg.count);
+        kam_u8 now = kam_seconds();
+        if (sel < kam_cfg.count)
+            return sel;
+        if (now != last && timeout != KAM_FOREVER)
+            timeout--;
+        last = now;
+    }
+    return def;
+}
+
+static kam_usize kam_menu(kam_usize timeout) {
+    kam_usize def = kam_cfg.def < kam_cfg.count ? kam_cfg.def : 0;
+    kam_usize i;
+    for (i = 0; i < kam_cfg.count; i++) {
+        kam_put_u64(i + 1);
+        kam_puts(") ");
+        kam_puts(kam_cfg.entries[i].label);
+        kam_puts(kam_kind_name(kam_cfg.entries[i].kind));
+    }
+    if (timeout == KAM_FOREVER) {
+        kam_puts("Select an entry.\n");
+    } else {
+        kam_puts("Booting ");
+        kam_put_u64(def + 1);
+        kam_puts(" in ");
+        kam_put_u64(timeout);
+        kam_puts("s, or select an entry.\n");
+    }
+    return kam_menu_wait(timeout, def);
+}
+
+/* ---------------- password ---------------- */
+
+static kam_usize kam_read_password(char *pw) {
+    kam_usize len = 0;
+    for (;;) {
+        kam_u32 key = kam_key();
+        if (key == '\r')
+            return len;
+        if (kam_password_key_in(pw, &len, key))
+            kam_putc('*');
+    }
+}
+
+/* 3 tries, then halt. */
+static void kam_password_gate(void) {
+    int tries;
+    for (tries = 0; kam_cfg.has_pw && tries < KAM_PW_TRIES; tries++) {
+        char pw[KAM_PW_CHARS];
+        int ok;
+        kam_puts("Password: ");
+        ok = kam_password_ok(&kam_cfg, pw, kam_read_password(pw));
+        kam_wipe(pw, sizeof(pw));
+        kam_putc('\n');
+        if (ok)
+            return;
+        kam_puts("KAM: wrong password\n");
+    }
+    if (kam_cfg.has_pw)
+        kam_halt("KAM: access denied\n");
+}
+
+/* ---------------- kernel ---------------- */
+
+/* Segments must stay clear of this loader (below 1MB) and of the file they
+ * come from, inside the identity-mapped range, and in RAM the BIOS calls
+ * free. Nothing else owns memory here, so nobody would report a conflict. */
+static int kam_segments_ok(const kam_seg_t *segs, kam_usize n, kam_u64 file) {
     kam_usize i;
     for (i = 0; i < n; i++) {
-        if (segs[i].paddr < KAM_KERNEL_MIN ||
-            segs[i].paddr + segs[i].memsz > KAM_MAPPED_END ||
-            !kam_memmap_holds(map, segs[i].paddr, segs[i].memsz,
+        kam_u64 end = segs[i].paddr + segs[i].memsz;
+        if (segs[i].paddr < KAM_KERNEL_MIN || end > KAM_MAPPED_END ||
+            end > file ||
+            !kam_memmap_holds(kam_map(), segs[i].paddr, segs[i].memsz,
                               KAM_MEM_FREE))
             return 0;
     }
     return 1;
 }
 
-void kam_bios_main(void) {
-    const kam_memmap_t *map = (const kam_memmap_t *)KAM_E820_BASE;
-    const kam_u8 *kfile = (const kam_u8 *)KAM_KFILE_BASE;
+/* Read the file to the top of the usable RAM, so that the kernel can have
+ * everything below it. Returns the address, 0 = failed. */
+static kam_u64 kam_load_file(const kam_char16 *path, kam_usize *size) {
+    kam_fat_file_t f;
+    kam_u64 at;
+    kam_fat_status_t s = kam_fat_find(&kam_fat, path, &f);
+    if (s != KAM_FAT_OK) {
+        kam_puts(s == KAM_FAT_MISSING ? "KAM: kernel file missing\n"
+                                      : "KAM: kernel file unreadable\n");
+        return 0;
+    }
+    at = kam_memmap_top(kam_map(), (kam_u64)f.size + KAM_FAT_SECTOR,
+                        KAM_KERNEL_MIN, KAM_MAPPED_END);
+    if (at == 0) {
+        kam_puts("KAM: kernel file does not fit in free RAM\n");
+        return 0;
+    }
+    if (kam_fat_read(&kam_fat, &f, (kam_u8 *)at) != KAM_FAT_OK) {
+        kam_puts("KAM: kernel file unreadable\n");
+        return 0;
+    }
+    *size = f.size;
+    return at;
+}
+
+/* Only returns when the kernel cannot start. */
+static void kam_boot_elf(const kam_char16 *path) {
     kam_seg_t segs[KAM_ELF_MAXSEG];
-    kam_usize nseg = 0;
+    kam_usize nseg = 0, size = 0;
+    kam_u64 file = kam_load_file(path, &size);
     kam_u64 entry;
-
-    kam_cons_init();
-    kam_puts("KAM BIOS stage2\n");
-    kam_print_e820(map);
-
-    /* The MBR staged KERNEL.ELF as raw file bytes; parse + load it. */
-    entry = kam_elf_prepare(kfile, KAM_KFILE_MAX, segs, &nseg);
+    if (file == 0)
+        return;
+    entry = kam_elf_prepare((const kam_u8 *)file, size, segs, &nseg);
     if (entry == 0) {
         kam_puts("KAM: bad kernel ELF\n");
         return;
     }
-    kam_puts("KAM: kernel segs: ");
-    kam_put_u64(nseg);
-    kam_puts("\nKAM: entry ");
-    kam_put_hex(entry);
-    kam_puts(" seg0 ");
-    kam_put_hex(segs[0].paddr);
-    kam_putc('\n');
-    if (!kam_segments_ok(map, segs, nseg)) {
+    if (!kam_segments_ok(segs, nseg, file)) {
         kam_puts("KAM: kernel does not fit in free RAM\n");
         return;
     }
-    kam_elf_commit(kfile, segs, nseg);
+    kam_elf_commit((const kam_u8 *)file, segs, nseg);
     kam_puts("KAM: jumping to kernel.\n");
-    ((kam_kernel_fn)entry)(map);
-    kam_puts("KAM: kernel returned, halting.\n");
+    ((kam_kernel_fn)entry)(kam_map());
+    kam_halt("KAM: kernel returned, halting.\n");
+}
+
+/* stage2.asm jumps to the first byte of the payload, see the linker
+ * script. */
+__attribute__((section(".text.entry"))) void
+kam_bios_main(kam_bios_call_fn call, kam_u32 drive) {
+    kam_usize timeout;
+    kam_u8 *p;
+    for (p = kam_bss_start; p < kam_bss_end; p++)
+        *p = 0;
+
+    kam_cons_init();
+    kam_puts("KAM BIOS stage2\n");
+    kam_print_e820(kam_map());
+    kam_open_volume(call, drive);
+    kam_load_config();
+    kam_add_default();
+    if (kam_cfg.count == 0)
+        kam_halt("KAM: nothing bootable found, halting\n");
+    for (timeout = kam_cfg.timeout;; timeout = KAM_FOREVER) {
+        const kam_entry_t *e = &kam_cfg.entries[kam_menu(timeout)];
+        kam_password_gate();
+        if (e->kind == KAM_ENTRY_ELF)
+            kam_boot_elf(e->path);
+        else
+            kam_puts("KAM: this entry needs UEFI\n");
+    }
 }
