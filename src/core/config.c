@@ -124,6 +124,14 @@ static void kam_default_key(kam_config_t *cfg, kam_text_t val) {
         cfg->def = v - 1;
 }
 
+static void kam_unlock_key(kam_config_t *cfg, kam_text_t val) {
+    if (cfg->unlocks < KAM_UNLOCK_MAX &&
+        kam_copy_text(cfg->unlock[cfg->unlocks], KAM_UUID_CHARS, val))
+        cfg->unlocks++;
+    else
+        cfg->list.skipped++;
+}
+
 static void kam_look_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
     if (kam_word_eq(key, "logo")) {
         kam_set_path(&cfg->list, &cfg->theme.logo, val);
@@ -145,6 +153,8 @@ static void kam_global_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
     } else if (kam_word_eq(key, "recovery")) {
         if (!kam_copy_text(cfg->recovery, KAM_RECOVERY_CHARS, val))
             cfg->list.skipped++;
+    } else if (kam_word_eq(key, "unlock")) {
+        kam_unlock_key(cfg, val);
     } else {
         kam_look_key(cfg, key, val);
     }

@@ -32,6 +32,8 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   BIOS, symbolic links included.
 - btrfs with subvolumes, files packed with zlib, lzo or zstd, and volumes on
   several disks (single, DUP, RAID 0, 1, 1C3, 1C4 and 10).
+- Disks encrypted with LUKS1 or LUKS2 on UEFI and BIOS: KAM asks for the
+  passphrase, before the menu or when you choose the disk there.
 - New kernels without a change to `KAM.INI`: the boot entries that Linux
   systems write (Boot Loader Specification) and, on UEFI, unified kernel
   images are in the menu by themselves, the newest version first.
@@ -153,11 +155,12 @@ make run-aa64
 | `test-bios-cfgvol`                                                                       | BIOS takes `KAM.INI` from the named volume only                                                                                                                                                                                  |
 | `test-noacpi-aa64`                                                                       | Boot without ACPI tables: the loader writes to no guessed serial port                                                                                                                                                            |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                                                                                                                             |
-| `test-fs`                                                                                | Host test: ext2/3/4 images of `mke2fs` and XFS, btrfs and LVM images that Linux wrote, compared file by file, and damaged images under AddressSanitizer                                                                          |
+| `test-fs`                                                                                | Host test: ext2/3/4 images of `mke2fs` and XFS, btrfs, LVM and LUKS images that Linux wrote, compared file by file, and damaged images under AddressSanitizer                                                                    |
 | `test-ext-x64`, `test-ext-aa64`                                                          | Linux from an ext4 partition by UUID and label, through symbolic links                                                                                                                                                           |
 | `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | Linux from an XFS partition, a btrfs subvolume and a logical volume; on BIOS also `KAM.INI` with a password from there                                                                                                           |
 | `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                | A boot entry inside a btrfs subvolume is found without `KAM.INI`                                                                                                                                                                 |
 | `test-twodisks-x64`, `test-twodisks-aa64`, `test-bios-twodisks`                          | Linux from a btrfs volume in stripes over two disks (BIOS: two partitions)                                                                                                                                                       |
+| `test-luks-x64`, `test-luks-aa64`, `test-bios-luks`                                      | Kernels from an encrypted disk: right and wrong passphrase, disk opened from the menu, no key left in the memory of the guest after the kernel took over                                                                         |
 | `test-bios-ext`, `test-bios-extpwd`                                                      | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                                                                                                                       |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                         | A new kernel becomes the default without a change to KAM, several initrd files, unified kernel image, entry on a USB stick                                                                                                       |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                      | Change a command line in the menu for one start, also that of a unified kernel image                                                                                                                                             |
@@ -345,6 +348,38 @@ path \KAM\VMLINUZ.OLD
 - On UEFI, KAM also lists the `KERNEL.ELF`, `.EFI` and `.ISO` files in the
   root and in `/boot` of Linux partitions.
 
+### Encrypted disks
+
+KAM opens partitions that `cryptsetup` made as LUKS1 or LUKS2 with the cipher
+`aes-xts-plain64`, which is the usual one. The passphrase may use PBKDF2,
+Argon2i or Argon2id. KAM reads from such a disk and never writes to it.
+
+- An encrypted disk is one line in the menu: "Open the encrypted disk ...".
+  KAM asks for the passphrase only when you choose that line. After that its
+  kernels are in the menu.
+- To open a disk before the menu, put a line above the first `[...]` line of
+  `KAM.INI`. Its UUID is what `cryptsetup luksUUID` shows:
+
+  ```ini
+  unlock 3f0c2a5e-6f0b-4c0e-9d55-0d6c6f1b7a10
+  ```
+
+  You have three tries. Esc goes on to the menu without the disk. The Linux
+  entries of this disk count as those of the disk that KAM started from.
+- When KAM on a BIOS computer finds no `KAM.INI` outside of the encrypted
+  disks, it asks for the passphrase at once.
+- Linux asks for the passphrase again. KAM does not hand it over.
+- The keyboard has the US layout at this place, whatever Linux uses. On BIOS
+  only ASCII characters work.
+- With the usual settings of LUKS2, KAM needs up to 1 GB of free RAM and some
+  seconds for each key slot to check a passphrase (3 seconds on an Apple M1
+  Max). `cryptsetup luksConvertKey` can lower the costs of a key slot.
+- KAM wipes the keys from memory before a kernel takes over. UEFI firmware
+  keeps the last typed keys in its own buffers, and KAM cannot wipe those.
+- A logical volume may be on an encrypted partition. The other way round, an
+  encrypted logical volume, does not work. Neither do detached headers, tokens
+  such as a TPM, and disks whose encryption is still being changed.
+
 ### Entries of Linux systems
 
 KAM reads these files at every boot, from each partition that it can read:
@@ -454,6 +489,7 @@ A second job builds the packages and installs the `.deb` and the `.rpm`.
 ## License
 
 MIT, see `LICENSE`. The directory `third_party` holds parts of zstd
-(BSD-3-Clause) and zlib (zlib licence), each with its own `LICENSE`.
+(BSD-3-Clause), zlib (zlib licence), BearSSL (MIT) and Monocypher
+(BSD-2-Clause), each with its own `LICENSE`.
 `make licenses` writes the licence texts of all foreign code in a release to
 `build/THIRD_PARTY_LICENSES.txt`. The packages hold that file.

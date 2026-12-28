@@ -35,6 +35,15 @@ kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind) {
     return e;
 }
 
+void kam_list_back(kam_list_t *l, kam_list_place_t p) {
+    kam_usize i;
+    l->count = p.count;
+    l->skipped = p.skipped;
+    l->used = p.used;
+    for (i = 0; i < l->count; i++)
+        l->entries[i].mark = KAM_MARK_NONE;
+}
+
 /* units of 16 bits, or 0 when they do not fit. */
 static kam_u16 *kam_take(kam_list_t *l, kam_usize units) {
     kam_u16 *p = l->pool + l->used;

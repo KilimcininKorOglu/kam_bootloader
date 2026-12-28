@@ -36,6 +36,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
 - btrfs'te alt birimler (subvolume), zlib, lzo veya zstd ile sıkıştırılmış
   dosyalar ve birden çok diske yayılan birimler (single, DUP, RAID 0, 1, 1C3,
   1C4 ve 10) desteklenir.
+- LUKS1 veya LUKS2 ile şifrelenmiş diskler UEFI ve BIOS'ta açılır. KAM
+  parolayı menüden önce veya diski menüde seçtiğinizde sorar.
 - Yeni çekirdekler `KAM.INI` değişmeden menüye gelir: Linux sistemlerinin
   yazdığı açılış girdileri (Boot Loader Specification) ve UEFI'de tek
   dosyalık çekirdekler (UKI) kendiliğinden listelenir, en yeni sürüm
@@ -161,11 +163,12 @@ piksellerini doğrular.
 | `test-bios-cfgvol`                                                                       | BIOS, `KAM.INI` dosyasını yalnızca adı verilen birimden alır                                                                                                                                                        |
 | `test-noacpi-aa64`                                                                       | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                                                                                              |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                                                                                       |
-| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS, btrfs ve LVM imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                      |
+| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS, btrfs, LVM ve LUKS imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                |
 | `test-ext-x64`, `test-ext-aa64`                                                          | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                                                                                              |
 | `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | XFS bölümünden, btrfs alt biriminden ve LVM mantıksal bölümünden Linux açılışı; BIOS'ta parolalı `KAM.INI` de oradan okunur                                                                                         |
 | `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                | Btrfs alt birimindeki açılış girdisi `KAM.INI` olmadan bulunur                                                                                                                                                      |
 | `test-twodisks-x64`, `test-twodisks-aa64`, `test-bios-twodisks`                          | İki diske şeritlenmiş btrfs biriminden Linux açılışı (BIOS'ta iki bölüm)                                                                                                                                            |
+| `test-luks-x64`, `test-luks-aa64`, `test-bios-luks`                                      | Şifreli diskten çekirdek açılışı: doğru ve yanlış parola, menüden açılan disk; çekirdek devraldıktan sonra bellekte anahtar kalmaz                                                                                  |
 | `test-bios-ext`, `test-bios-extpwd`                                                      | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                                                                                           |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                         | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                                                                                          |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                      | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                                                                                   |
@@ -366,9 +369,44 @@ path \KAM\VMLINUZ.OLD
 - KAM, UEFI'de Linux bölümlerinin kök dizinindeki ve `/boot` dizinindeki
   `KERNEL.ELF`, `.EFI` ve `.ISO` dosyalarını da listeler.
 
+### Şifreli diskler
+
+KAM, `cryptsetup` ile LUKS1 veya LUKS2 biçiminde şifrelenmiş bölümleri açar.
+Şifreleme yöntemi, yaygın olan `aes-xts-plain64` olmalıdır. Parola için
+PBKDF2, Argon2i ve Argon2id desteklenir. KAM bu disklerden yalnızca okur,
+onlara yazmaz.
+
+- Her şifreli disk menüde bir satırdır: "Open the encrypted disk ...". KAM
+  parolayı yalnızca bu satırı seçtiğinizde sorar. Disk açılınca içindeki
+  çekirdekler menüye gelir.
+- Diskin menüden önce açılması için `KAM.INI` dosyasında ilk `[...]` satırının
+  üstüne bir satır yazın. UUID'yi `cryptsetup luksUUID` komutu gösterir:
+
+  ```ini
+  unlock 3f0c2a5e-6f0b-4c0e-9d55-0d6c6f1b7a10
+  ```
+
+  Üç deneme hakkınız vardır. Esc, diski açmadan menüye geçer. Bu diskin
+  Linux girdileri, KAM'ın başladığı diskin girdileri gibi sıralanır.
+- BIOS'lu bir bilgisayarda `KAM.INI` yalnızca şifreli bir diskteyse KAM
+  parolayı hemen sorar.
+- Linux parolayı bir kez daha sorar. KAM parolayı Linux'a aktarmaz.
+- Linux'ta hangi klavye düzenini kullanırsanız kullanın, burada ABD (US)
+  klavye düzeni geçerlidir. BIOS'ta yalnızca ASCII karakterler çalışır, ş veya
+  ğ gibi harfler çalışmaz.
+- LUKS2'nin olağan ayarlarında KAM, parolayı denetlemek için 1 GB'a kadar boş
+  RAM ve her anahtar yuvası (key slot) için birkaç saniye ister (Apple M1
+  Max'te 3 saniye). `cryptsetup luksConvertKey` komutu bu maliyeti
+  düşürebilir.
+- KAM, çekirdek devralmadan önce anahtarları bellekten siler. UEFI firmware'i
+  son basılan tuşları kendi tamponlarında tutar, KAM bunları silemez.
+- Şifreli bölümün içinde LVM mantıksal bölümü olabilir. Bunun tersi, yani
+  şifrelenmiş bir mantıksal bölüm açılmaz. Başlığı ayrı duran diskler, TPM gibi
+  token'lar ve şifrelemesi o sırada değiştirilen diskler de desteklenmez.
+
 ### Linux sistemlerinin girdileri
 
-KAM her açılışta, bütün FAT ve ext bölümlerinden şu dosyaları okur:
+KAM her açılışta, okuyabildiği bütün bölümlerden şu dosyaları okur:
 
 - `/loader/entries/*.conf`; bu dizin yoksa `/boot/loader/entries/*.conf`.
   Örneğin Fedora her çekirdek için böyle bir dosya yazar.
@@ -475,8 +513,9 @@ her push ve pull request'te `ubuntu-latest` üzerinde `make test-all`
 
 ## Lisans
 
-MIT, bkz. `LICENSE`. `third_party` dizininde zstd (BSD-3-Clause) ve zlib
-(zlib lisansı) kütüphanelerinin parçaları bulunur. Her birinin kendi `LICENSE`
+MIT, bkz. `LICENSE`. `third_party` dizininde zstd (BSD-3-Clause), zlib
+(zlib lisansı), BearSSL (MIT) ve Monocypher (BSD-2-Clause) kütüphanelerinin
+parçaları bulunur. Her birinin kendi `LICENSE`
 dosyası vardır. `make licenses`, bir sürümdeki tüm üçüncü taraf kodların lisans
 metinlerini `build/THIRD_PARTY_LICENSES.txt` dosyasına yazar. Paketler bu
 dosyayı içerir.

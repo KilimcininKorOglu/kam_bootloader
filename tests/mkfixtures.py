@@ -11,6 +11,7 @@ what they depend on.
 Usage: mkfixtures.py --image IMAGE --packages DIR --e2fsprogs DIR [NAME...]
 """
 import argparse
+import json
 import lzma
 import os
 import shutil
@@ -145,6 +146,73 @@ btrfs subvolume create /mnt/@boot > /dev/null
 umount /mnt
 '''
 
+# Encrypted disks. The volume key is known, so a boot test can put its files
+# in (cryptimg.c), and the derivation of the keys costs next to nothing. The
+# passphrases are those of test_fs.py.
+CRYPT = '''
+modprobe dm-crypt
+K=/run/keys-kam
+mkdir -p $K
+python3 -c 'import hashlib, sys
+sys.stdout.buffer.write(hashlib.sha512(b"KAM volume key").digest())' > $K/64
+head -c 32 $K/64 > $K/32
+printf 'first pass' > $K/a
+printf '\\305\\237ifre two' > $K/b
+printf 'the third one' > $K/c
+FAST='--pbkdf-force-iterations 1000'
+ARGON='--pbkdf-force-iterations 4 --pbkdf-memory 32'
+'''
+CRYPT_FILL = '''
+cryptsetup open --key-file $K/a $D kamcrypt
+mkfs.ext4 -q -b 1024 -O ^has_journal -U {0} /dev/mapper/kamcrypt
+mount /dev/mapper/kamcrypt /mnt
+python3 /run/job/packages/fixture_tree.py /mnt {1}
+umount /mnt
+cryptsetup close kamcrypt
+'''
+LUKS2 = ('''cryptsetup -q luksFormat --type luks2 --label 'my disk' \\
+    --luks2-metadata-size 16k --luks2-keyslots-size 1024k \\
+    -c aes-xts-plain64 --uuid 0000000{0}-c0de-424a-9c4b-faec4434d234 \\
+    -s {1} --volume-key-file $K/{2} {3} --key-file $K/a $D
+''')
+LUKS1 = '''cryptsetup -q luksFormat --type luks1 -c aes-xts-plain64 $FAST \\
+    --uuid 0000000{0}-c0de-424a-9c4b-faec4434d234 \\
+    -s {1} --volume-key-file $K/{2} --hash {3} --key-file $K/a $D
+'''
+# A passphrase for each way to derive a key.
+CRYPT_KDFS = CRYPT + LUKS2.format(
+    1, 512, 64, '--pbkdf argon2i --pbkdf-parallel 1 $ARGON') + '''
+cryptsetup -q luksAddKey --key-file $K/a --pbkdf argon2id \\
+    --pbkdf-parallel 4 $ARGON $D $K/b
+cryptsetup -q luksAddKey --key-file $K/a --pbkdf pbkdf2 --hash sha512 \\
+    $FAST $D $K/c
+''' + CRYPT_FILL.format(UUID, 'tiny')
+# A group on an encrypted disk with sectors of 4KB.
+CRYPT_LVM = CRYPT + LUKS2.format(
+    2, 256, 32, '--pbkdf pbkdf2 --hash sha256 $FAST --sector-size 4096') + '''
+cryptsetup open --key-file $K/a $D kamcrypt
+pvcreate -qq -y /dev/mapper/kamcrypt
+vgcreate -qq -s 1M vgcrypt /dev/mapper/kamcrypt
+lvcreate -qq -y -n system -L 8M vgcrypt
+mkfs.ext4 -q -O ^has_journal -U ''' + UUID + ''' /dev/vgcrypt/system
+mount /dev/vgcrypt/system /mnt
+python3 /run/job/packages/fixture_tree.py /mnt tiny
+umount /mnt
+vgchange -qq -an vgcrypt
+cryptsetup close kamcrypt
+'''
+CRYPT_OLD = CRYPT + LUKS1.format(3, 256, 32, 'sha1') + CRYPT_FILL.format(
+    UUID, 'tiny')
+# The first slot is empty.
+CRYPT_OLD512 = CRYPT + LUKS1.format(4, 512, 64, 'sha512') + CRYPT_FILL.format(
+    UUID, 'tiny') + '''
+cryptsetup -q luksAddKey --key-file $K/a $FAST $D $K/b
+cryptsetup -q luksKillSlot --key-file $K/b $D 0
+'''
+CRYPT_BOOT = CRYPT + LUKS2.format(
+    5, 512, 64, '--pbkdf argon2id --pbkdf-parallel 1 $ARGON'
+) + CRYPT_FILL.format(UUID, 'boot')
+
 # Name: size in MB, tree, and the commands that make the disk $D.
 IMAGES: Dict[str, Tuple[int, str]] = {
     'xfs-v5': (64, XFS + ' $D\n' + FILL.format('full')),
@@ -179,9 +247,44 @@ IMAGES: Dict[str, Tuple[int, str]] = {
     'lvm-boot': (32, LVM_ONE.format('vgboot', 10) +
                  FILL.format('boot').replace('$D', '/dev/vgboot/system') +
                  'vgchange -qq -an vgboot\n'),
+    'luks2': (12, CRYPT_KDFS),
+    'luks2-lvm': (16, CRYPT_LVM),
+    'luks1': (12, CRYPT_OLD),
+    'luks1-512': (12, CRYPT_OLD512),
+    'luks2-boot': (16, CRYPT_BOOT),
     'lvm-empty': (200, LVM_ONE.format('vgempty', 60) +
                   'vgchange -qq -an vgempty\n'),
 }
+
+
+def key_areas(disk: bytes) -> Tuple[int, int, List[Tuple[int, int]]]:
+    """The part of an encrypted disk with the keys, and the key slots in it
+    that are in use, as places and lengths."""
+    def number(at: int, size: int = 4) -> int:
+        return int.from_bytes(disk[at:at + size], 'big')
+
+    if number(6, 2) == 1:
+        slots = [208 + i * 48 for i in range(8)]
+        return 4096, number(104) * 512, [
+            (number(at + 40) * 512, number(108) * 4000) for at in slots
+            if number(at) == 0x00AC71F3]
+    text = json.loads(disk[4096:number(8, 8)].split(b'\0')[0])
+    areas = [slot['area'] for slot in text['keyslots'].values()]
+    return (2 * number(8, 8), int(text['segments']['0']['offset']),
+            [(int(x['offset']), int(x['size'])) for x in areas])
+
+
+def drop_noise(disk: bytes) -> bytes:
+    """cryptsetup writes random bytes over the key slots that nobody uses.
+    Zeros say the same, and do not fill the repository."""
+    if disk[:6] != b'LUKS\xba\xbe':
+        return disk
+    start, end, used = key_areas(disk)
+    out = bytearray(disk)
+    out[start:end] = bytes(end - start)
+    for at, size in used:
+        out[at:at + size] = disk[at:at + size]
+    return bytes(out)
 
 
 def make(a: argparse.Namespace, work: str, names: List[str]) -> None:
@@ -198,7 +301,8 @@ def make(a: argparse.Namespace, work: str, names: List[str]) -> None:
     m.job('make', script + 'sync\n', direct=True)
     for name in names:
         with open(m.path(name), 'rb') as f:
-            packed = lzma.compress(f.read(), preset=9 | lzma.PRESET_EXTREME)
+            packed = lzma.compress(drop_noise(f.read()),
+                                   preset=9 | lzma.PRESET_EXTREME)
         with open(os.path.join(OUT, name + '.img.xz'), 'wb') as f:
             f.write(packed)
         print(f'{name}: {len(packed)} bytes')

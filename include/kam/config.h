@@ -7,6 +7,8 @@
  *   default 1      # 1-based entry number, or "saved": the entry that was
  *                  # started last
  *   recovery single nomodeset  # options of the recovery entries
+ *   unlock 0c5e...             # UUID of an encrypted disk: ask for its
+ *                              # passphrase before the menu
  *   background #102040         # colors and logo, see theme.h
  *   password_salt <text>
  *   password_hash <64 hex>  # SHA-256(salt + password), gates booting
@@ -52,6 +54,8 @@
 
 #define KAM_CONFIG_MAX 32768u /* bytes of KAM.INI */
 #define KAM_SALT_CHARS 64u
+#define KAM_UNLOCK_MAX 8u
+#define KAM_UUID_CHARS 40u
 
 typedef struct kam_config {
     kam_list_t list;
@@ -59,6 +63,8 @@ typedef struct kam_config {
     kam_usize def; /* item of the main menu, from 0 */
     int saved;     /* the last choice comes before def */
     char recovery[KAM_RECOVERY_CHARS];
+    char unlock[KAM_UNLOCK_MAX][KAM_UUID_CHARS];
+    kam_usize unlocks;
     kam_theme_t theme;
     int has_pw;
     int pw_error;

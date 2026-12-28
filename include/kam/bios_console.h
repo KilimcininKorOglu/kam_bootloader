@@ -76,9 +76,19 @@ static inline void kam_putc(char c) {
     kam_vga_putc(c);
 }
 
+/* The cursor of the text page. */
+static inline void kam_vga_cursor(kam_u32 cell) {
+    kam_cpu_outb(0x3D4, 0x0E);
+    kam_cpu_outb(0x3D5, (kam_u8)(cell >> 8));
+    kam_cpu_outb(0x3D4, 0x0F);
+    kam_cpu_outb(0x3D5, (kam_u8)cell);
+}
+
+/* The cursor follows: a question must show where the answer goes. */
 static inline void kam_puts(const char *s) {
     while (*s)
         kam_putc(*s++);
+    kam_vga_cursor((kam_u32)kam_vga_row * KAM_VGA_COLS + kam_vga_col);
 }
 
 static inline void kam_put_u64(kam_u64 v) {
@@ -110,11 +120,7 @@ static inline void kam_cons_clear(void) {
 /* Move the cursor of both screens. Row KAM_VGA_ROWS hides that of the VGA
  * text page. */
 static inline void kam_cons_cursor(kam_u32 row, kam_u32 col) {
-    kam_u32 cell = row * KAM_VGA_COLS + col;
-    kam_cpu_outb(0x3D4, 0x0E);
-    kam_cpu_outb(0x3D5, (kam_u8)(cell >> 8));
-    kam_cpu_outb(0x3D4, 0x0F);
-    kam_cpu_outb(0x3D5, (kam_u8)cell);
+    kam_vga_cursor(row * KAM_VGA_COLS + col);
     kam_serial_puts("\x1b[");
     kam_serial_putc((char)('0' + (row + 1) / 10));
     kam_serial_putc((char)('0' + (row + 1) % 10));

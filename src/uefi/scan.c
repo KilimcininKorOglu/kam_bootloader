@@ -268,7 +268,8 @@ static void kam_scan_bls(kam_boot_services_t *bs, kam_scan_job_t *j,
     src.list = j->list;
     src.arch = KAM_BLS_ARCH;
     src.efi = 1;
-    src.foreign = !j->own && !kam_same_disk(bs, j->own_dev, j->dev);
+    src.foreign = !j->own && !kam_same_disk(bs, j->own_dev, j->dev) &&
+                  !kam_fsdrv_home(j->dev);
     src.dev = j->dev;
     src.volume = "";
     src.vol = j->vol;

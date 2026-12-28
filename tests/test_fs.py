@@ -7,6 +7,7 @@ and link has to match the directory. Then the image is damaged at random.
 Usage: test_fs.py FSCHECK MKE2FS
 """
 import hashlib
+import json
 import lzma
 import os
 import re
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import Dict, List
+from typing import Any, Callable, Dict, List
 
 import fixture_tree
 
@@ -333,9 +334,9 @@ class FixtureTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def image(self, name: str) -> str:
-        path = os.path.join(self.tmp.name, name + '.img')
+        fd, path = tempfile.mkstemp('.img', name, self.tmp.name)
         with lzma.open(os.path.join(ROOT, 'tests/images', name + '.img.xz')
-                       ) as src, open(path, 'wb') as dst:
+                       ) as src, open(fd, 'wb') as dst:
             dst.write(src.read())
         self.addCleanup(os.remove, path)
         return path
@@ -721,6 +722,205 @@ class LvmTest(FixtureTest):
         r = fscheck(self.image('lvm'), 'lvmfuzz', '1', str(FUZZ_RUNS))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
         self.assertNotIn(' 0 volumes', r.stdout)
+
+
+class LuksTest(FixtureTest):
+    """Encrypted disks that cryptsetup made. The passphrases are those of
+    mkfixtures.py."""
+    FIRST, SECOND, THIRD = 'first pass', '\u015fifre two', 'the third one'
+    MOUNT = 'mount ext uuid=5c26993a-ac30-424a-9c4b-faec4434d234'
+
+    @staticmethod
+    def title(version: int, number: int, label: str = '') -> str:
+        return (f'luks{version} uuid=0000000{number}-c0de-424a-9c4b-'
+                f'faec4434d234 label={label}: ')
+
+    def answer(self, img: str, password: str) -> str:
+        """What KAM says, without the names of the disk."""
+        r = fscheck(img, 'luks', password)
+        self.assertEqual(r.stderr, '')
+        return r.stdout.splitlines()[0].rsplit(': ', 1)[1]
+
+    def opens(self, img: str, password: str, title: str) -> None:
+        r = fscheck(img, 'luks', password)
+        self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-2000:])
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], title + 'open')
+        self.assertTrue(lines[1].startswith(self.MOUNT), lines[1])
+        # A write in place is refused.
+        self.assertEqual(lines[2], 'status 3')
+        self.assertEqual(sorted(x for x in lines[3:] if x != 'D /lost+found'),
+                         expected(self.trees['tiny']))
+
+    def test_every_key_derivation(self) -> None:
+        """Argon2i, Argon2id with four lanes, PBKDF2, one in each slot."""
+        img = self.image('luks2')
+        for password in (self.FIRST, self.SECOND, self.THIRD):
+            self.opens(img, password, self.title(2, 1, 'my disk'))
+
+    def test_logical_volume_inside(self) -> None:
+        """With encrypted sectors of 4KB and a key of 256 bits."""
+        self.opens(self.image('luks2-lvm'), self.FIRST,
+                   self.title(2, 2, 'my disk'))
+
+    def test_luks1(self) -> None:
+        self.opens(self.image('luks1'), self.FIRST, self.title(1, 3))
+        img = self.image('luks1-512')  # the first slot is empty
+        self.opens(img, self.SECOND, self.title(1, 4))
+        self.assertEqual(self.answer(img, self.FIRST), 'wrong passphrase')
+
+    def test_wrong_passphrase(self) -> None:
+        for name in ('luks2', 'luks1'):
+            img = self.image(name)
+            for password in ('', 'first pas', 'first pass ', 'First pass'):
+                self.assertEqual(self.answer(img, password),
+                                 'wrong passphrase')
+
+    def test_parts(self) -> None:
+        for name, unit in (('luks2-lvm', 8), ('luks2', 1)):
+            r = fscheck(self.image(name), 'luksread', self.FIRST, '1', '3000')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-2000:])
+            self.assertIn(f'in units of {unit}\n', r.stdout)
+
+    @staticmethod
+    def change(img: str, edit: Callable[[Any], None],
+               copies: int = 2) -> None:
+        """Change the text of LUKS2 and sign it."""
+        with open(img, 'r+b') as f:
+            size = int.from_bytes(f.read(16)[8:], 'big')
+            for i in range(copies):
+                f.seek(i * size)
+                h = bytearray(f.read(size))
+                text = json.loads(h[4096:].split(b'\0')[0])
+                edit(text)
+                new = json.dumps(text).encode()
+                h[4096:] = new.ljust(size - 4096, b'\0')
+                h[448:512] = bytes(64)
+                h[448:480] = hashlib.sha256(h).digest()
+                f.seek(i * size)
+                f.write(h)
+
+    def refused(self, edit: Callable[[Any], None], answer: str) -> None:
+        img = self.image('luks2')
+        self.change(img, edit)
+        self.assertEqual(self.answer(img, self.FIRST), answer)
+
+    def test_changed_text(self) -> None:
+        """The text of another writer: other spaces, no escapes."""
+        img = self.image('luks2')
+        self.change(img, lambda text: None)
+        self.opens(img, self.FIRST, self.title(2, 1, 'my disk'))
+
+    def test_unknown(self) -> None:
+        unknown = 'encrypted in a way that KAM does not know'
+
+        def requires(t: Any) -> None:
+            t['config']['requirements'] = {'mandatory': ['online-reencrypt-v2']}
+
+        def requires_list(t: Any) -> None:
+            t['config']['requirements'] = ['something new']
+
+        def integrity(t: Any) -> None:
+            t['segments']['0']['integrity'] = {'type': 'hmac(sha256)'}
+
+        def cipher(t: Any) -> None:
+            t['segments']['0']['encryption'] = 'serpent-xts-plain64'
+
+        def two_segments(t: Any) -> None:
+            t['segments']['1'] = dict(t['segments']['0'])
+
+        def linear(t: Any) -> None:
+            t['segments']['0']['type'] = 'linear'
+
+        for edit in (requires, requires_list, integrity, cipher, two_segments,
+                     linear):
+            with self.subTest(edit.__name__):
+                self.refused(edit, unknown)
+
+    def test_hostile_numbers(self) -> None:
+        def memory(t: Any) -> None:  # more than the test has
+            for slot in t['keyslots'].values():
+                slot['kdf'].update(type='argon2id', memory=1 << 20, time=1,
+                                   cpus=4)
+
+        self.refused(memory,
+                     'a key slot needs more free memory than there is')
+
+        def kdf(**values: Any) -> Callable[[Any], None]:
+            def change(t: Any) -> None:
+                t['keyslots']['0']['kdf'].update(values)
+            return change
+
+        for values in ({'time': 0}, {'time': 1 << 40}, {'memory': 7},
+                       {'memory': 1 << 33}, {'cpus': 0}, {'cpus': 9},
+                       {'salt': ''}, {'salt': 'A' * 400}):
+            with self.subTest(str(values)):
+                self.refused(kdf(**values),
+                             'encrypted in a way that KAM does not know')
+
+        def area(t: Any) -> None:
+            t['keyslots']['0']['area']['offset'] = str(1 << 62)
+
+        self.refused(area, 'the header is damaged')
+
+        def data(t: Any) -> None:
+            t['segments']['0']['offset'] = str(1 << 40)
+
+        self.refused(data, 'the header is damaged')
+
+    def test_ignored_slot(self) -> None:
+        """Priority 0: only for a caller that names the slot."""
+        def ignore(t: Any) -> None:
+            t['keyslots']['0']['priority'] = 0
+
+        self.refused(ignore, 'wrong passphrase')
+
+    def damage(self, img: str, at: int) -> None:
+        with open(img, 'r+b') as f:
+            f.seek(at)
+            f.write(b'\xff')
+
+    def test_one_copy_is_enough(self) -> None:
+        """A byte of the text, or the size in the first copy."""
+        for at in (4200, 8, 0x4000 + 4200):
+            img = self.image('luks2')
+            self.damage(img, at)
+            self.opens(img, self.FIRST, self.title(2, 1, 'my disk'))
+        img = self.image('luks2')
+        for at in (4200, 0x4000 + 4200):
+            self.damage(img, at)
+        self.assertEqual(self.answer(img, self.FIRST),
+                         'the header is damaged')
+
+    def test_newer_copy_counts(self) -> None:
+        img = self.image('luks2')
+
+        def newer(t: Any) -> None:
+            del t['keyslots']['0']
+            t['digests']['0']['keyslots'].remove('0')
+
+        with open(img, 'r+b') as f:
+            f.seek(0x4000 + 16)
+            seqid = int.from_bytes(f.read(8), 'big')
+        self.assertEqual(self.answer(img, self.FIRST), 'open')
+        self.change(img, newer, 1)
+        self.assertEqual(self.answer(img, self.FIRST), 'wrong passphrase')
+        with open(img, 'r+b') as f:  # now the second one is newer
+            f.seek(0x4000)
+            h = bytearray(f.read(0x4000))
+            h[16:24] = (seqid + 1).to_bytes(8, 'big')
+            h[448:512] = bytes(64)
+            h[448:480] = hashlib.sha256(h).digest()
+            f.seek(0x4000)
+            f.write(h)
+        self.assertEqual(self.answer(img, self.FIRST), 'open')
+
+    def test_damaged(self) -> None:
+        for name, runs in (('luks2', 1500), ('luks1', 300)):
+            r = fscheck(self.image(name), 'luksfuzz', self.FIRST, '1',
+                        str(runs))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
+            self.assertNotIn(' 0 opened', r.stdout)
 
 
 if __name__ == '__main__':

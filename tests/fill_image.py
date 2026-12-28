@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""fill_image.py: unpack a disk image of tests/images and put real files in
-the place of its placeholders (fixture_tree.py), block by block. So a boot
-test needs no tool that can write the file system.
-Usage: fill_image.py IMAGE.xz OUT NAME=FILE...
+"""fill_image.py: unpack a disk image of tests/images, or take a plain one,
+and put real files in the place of its placeholders (fixture_tree.py), block
+by block. So a boot test needs no tool that can write the file system.
+Usage: fill_image.py IMAGE[.xz] OUT NAME=FILE...
 """
 import lzma
 import sys
@@ -27,7 +27,8 @@ def replace(image: bytearray, name: str, data: bytes) -> None:
 
 
 def main() -> None:
-    with lzma.open(sys.argv[1]) as f:
+    packed = sys.argv[1].endswith('.xz')
+    with (lzma.open if packed else open)(sys.argv[1], 'rb') as f:
         image = bytearray(f.read())
     for arg in sys.argv[3:]:
         name, path = arg.split('=', 1)

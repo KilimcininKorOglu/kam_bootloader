@@ -14,6 +14,10 @@
  *                               partitions of a disk
  * fscheck DISK lvmfuzz SEED RUNS  the same with a damaged description of
  *                               the volumes, with right checksums
+ * fscheck DISK luks PASS        open an encrypted disk, then the files of the
+ *                               volume or of the logical volumes on it
+ * fscheck DISK luksread PASS SEED RUNS  read parts of it at random places
+ * fscheck DISK luksfuzz PASS SEED RUNS  the same as lvmfuzz for its header
  *
  * Built with AddressSanitizer. tests/test_fs.py compares the output with
  * the files that went into the image. */
@@ -24,6 +28,7 @@
 
 #include "kam/btrfs.h"
 #include "kam/fs.h"
+#include "kam/luks.h"
 #include "kam/lvm.h"
 #include "kam/part.h"
 #include "kam/sha256.h"
@@ -425,6 +430,143 @@ static int run_btrfs(image_t *m) {
     return shown == 0;
 }
 
+/* ---------------- encrypted disks ---------------- */
+
+#define MEM_MAX (64u << 20) /* a larger demand finds no memory */
+
+static kam_luks_t luks;
+static kam_u64 mem_used;
+
+static void *mem_get(void *ctx, kam_u64 bytes) {
+    void *p = bytes > MEM_MAX ? 0 : malloc((size_t)bytes);
+    (void)ctx;
+    if (p)
+        mem_used += bytes;
+    return p;
+}
+
+static void mem_put(void *ctx, void *at, kam_u64 bytes) {
+    (void)ctx;
+    mem_used -= bytes;
+    free(at);
+}
+
+static const kam_mem_t mem = {mem_get, mem_put, 0};
+
+static kam_luks_status_t open_luks(image_t *m, const char *pass) {
+    kam_luks_status_t s;
+    kam_blk_init(&blk, image_read, m, 0, m->sectors);
+    if (!kam_luks_probe(&luks, &blk))
+        die("no encrypted disk");
+    s = kam_luks_unlock(&luks, (const kam_u8 *)pass, strlen(pass), &mem);
+    if (mem_used != 0)
+        die("memory was not given back");
+    if (s == KAM_LUKS_OK)
+        kam_luks_blk(&blk, &luks);
+    return s;
+}
+
+static int run_luks(image_t *m, const char *pass) {
+    kam_luks_status_t s = open_luks(m, pass);
+    printf("luks%u uuid=%s label=%s: %s\n", luks.version, luks.uuid,
+           luks.label, kam_luks_text(s));
+    if (s != KAM_LUKS_OK)
+        return 1;
+    pvs.count = 0;
+    if (kam_pv_add(&pvs, &blk)) {
+        show_groups(m);
+    } else if (kam_fs_mount(&fs, &blk) == KAM_FS_OK) {
+        printf("mount %s uuid=%s\n", fs.type, fs.uuid);
+        where(m, "/vmlinuz");
+        walk("", &fs.root, 0);
+    }
+    kam_luks_close(&luks);
+    if (blk.read(blk.ctx, 0, 1, luks.part) == 0)
+        die("a closed disk still reads");
+    return 0;
+}
+
+/* Reads of any place and length give what one read of all of it gives. */
+static void read_luks(image_t *m, const char *pass, long runs) {
+    kam_u8 *all, *part;
+    if (open_luks(m, pass) != KAM_LUKS_OK)
+        die("the disk does not open");
+    all = malloc((size_t)luks.sectors * 512);
+    part = malloc((size_t)luks.sectors * 512);
+    if (!all || !part || blk.read(blk.ctx, 0, (kam_u32)luks.sectors, all))
+        die("the disk does not read");
+    while (runs-- > 0) {
+        kam_u64 at = random64() % luks.sectors;
+        kam_u32 n = (kam_u32)(random64() % 40);
+        int failed = blk.read(blk.ctx, at, n, part);
+        if (failed != (n > luks.sectors - at) ||
+            (!failed && memcmp(part, all + at * 512, n * 512)))
+            die("a part reads differently");
+    }
+    printf("luksread: %llu sectors in units of %u\n", luks.sectors,
+           luks.unit);
+    free(all);
+    free(part);
+}
+
+/* Damage the text of LUKS2 in both copies and sign it, or any byte of the
+ * header of LUKS1. */
+static void damage_luks(image_t *m) {
+    static const char chars[] = "0123456789{}[]:\",\\ abkAz=-";
+    kam_u8 *h = m->data;
+    kam_u64 size = kam_be64(h + 8), text = strlen((char *)h + 4096);
+    if (luks.version == 1) {
+        h[8 + random64() % 584] = (kam_u8)random64();
+        return;
+    }
+    if (random64() % 8 == 0)
+        h[4096 + random64() % text] = (kam_u8)random64();
+    else
+        h[4096 + random64() % text] =
+            (kam_u8)chars[random64() % (sizeof(chars) - 1)];
+    memset(h + 448, 0, 64);
+    kam_sha256_once(h, size, h + 448);
+    h[size] = 0; /* the second copy does not count */
+}
+
+static void fuzz_luks(image_t *m, const char *pass, long runs) {
+    kam_u64 bytes = 1u << 16;
+    kam_u8 *healthy = malloc(bytes);
+    long r, opened = 0;
+    if (!healthy)
+        die("out of memory");
+    memcpy(healthy, m->data, bytes);
+    quiet = 1;
+    for (r = 0; r < runs; r++) {
+        int n = 1 + (int)(random64() % 3);
+        luks.version = kam_be16(m->data + 6);
+        while (n-- > 0)
+            damage_luks(m);
+        budget = 100;
+        if (open_luks(m, pass) == KAM_LUKS_OK) {
+            opened++;
+            if (kam_fs_mount(&fs, &blk) == KAM_FS_OK)
+                walk("", &fs.root, 0);
+        }
+        memcpy(m->data, healthy, bytes);
+    }
+    printf("luksfuzz: %ld runs, %ld opened\n", runs, opened);
+    free(healthy);
+}
+
+static int run_crypt(image_t *m, int argc, char **argv) {
+    if (argc == 4)
+        return run_luks(m, argv[3]);
+    if (argc != 6)
+        die("luks needs a passphrase");
+    seed = strtoull(argv[4], NULL, 0) | 1;
+    if (strcmp(argv[2], "luksread") == 0)
+        read_luks(m, argv[3], strtol(argv[5], NULL, 0));
+    else
+        fuzz_luks(m, argv[3], strtol(argv[5], NULL, 0));
+    return 0;
+}
+
 static image_t load(const char *path) {
     image_t m;
     long size = 0;
@@ -471,6 +613,11 @@ int main(int argc, char **argv) {
         int failed = run_lvm(&m, argc, argv);
         free(m.data);
         return failed;
+    }
+    if (argc > 2 && strncmp(argv[2], "luks", 4) == 0) {
+        s = run_crypt(&m, argc, argv);
+        free(m.data);
+        return s;
     }
     if (argc == 3 && strcmp(argv[2], "btrfs") == 0) {
         s = run_btrfs(&m);

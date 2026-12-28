@@ -79,14 +79,19 @@ void kam_menu_init(kam_menu_t *m, const kam_list_t *list, kam_usize height);
 kam_usize kam_menu_input(kam_menu_t *m, kam_u32 key);
 
 /* The entry that starts without a key: item def of the main menu, or the
- * first one. A submenu stands for its first entry. */
+ * first one. A submenu stands for its first entry. An encrypted disk does
+ * not count. KAM_MENU_STAY = there is nothing to start. */
 kam_usize kam_menu_default(const kam_list_t *list, kam_usize def);
+
+/* 1 = the list can start nothing and open no disk. */
+int kam_menu_empty(const kam_list_t *list);
 
 /* The text of item i, "1) label [elf]". line has KAM_LINE_MAX + 1 units. */
 void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line);
 
 /* Show the menu until the user or the countdown decides. def is the entry
- * for the countdown, also one of a submenu. notice: one more line, may be
+ * for the countdown, also one of a submenu. Without one (KAM_MENU_STAY)
+ * the menu waits, the list must not be empty then. notice: one more line, may be
  * "".
  * *edit = 1: the user wants to change the command line first. */
 kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,

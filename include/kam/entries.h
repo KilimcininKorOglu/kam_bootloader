@@ -22,7 +22,8 @@ typedef enum kam_entry_kind {
     KAM_ENTRY_EFI,
     KAM_ENTRY_ISO,
     KAM_ENTRY_LINUX,
-    KAM_ENTRY_MENU /* opens the submenu opens */
+    KAM_ENTRY_MENU,  /* opens the submenu opens */
+    KAM_ENTRY_UNLOCK /* asks for the passphrase of the disk volume */
 } kam_entry_kind_t;
 
 /* What the menu shows in front of a label, see state.h. */
@@ -69,6 +70,23 @@ static inline kam_usize kam_strlen16(const kam_char16 *s) {
         n++;
     return n;
 }
+
+/* What a list holds, to take away later what came after it. */
+typedef struct kam_list_place {
+    kam_usize count;
+    kam_usize skipped;
+    kam_usize used;
+} kam_list_place_t;
+
+static inline kam_list_place_t kam_list_here(const kam_list_t *l) {
+    kam_list_place_t p;
+    p.count = l->count;
+    p.skipped = l->skipped;
+    p.used = l->used;
+    return p;
+}
+
+void kam_list_back(kam_list_t *l, kam_list_place_t p);
 
 /* A new entry with empty texts. 0 = the list is full (counted). */
 kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind);

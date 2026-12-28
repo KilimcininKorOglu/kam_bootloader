@@ -10,6 +10,7 @@
 #include "kam/bios_call.h"
 #include "kam/bios_console.h"
 #include "kam/bios_core.h"
+#include "kam/bios_crypts.h"
 #include "kam/bios_bls.h"
 #include "kam/bios_linux.h"
 #include "kam/bios_remember.h"
@@ -23,6 +24,7 @@
 #include "kam/part.h"
 #include "kam/password.h"
 #include "kam/state.h"
+#include "kam/unlock.h"
 
 #define KAM_CD_SECTOR 4u /* in 512-byte sectors */
 #define KAM_EFI_PLATFORM 0xEFu
@@ -59,6 +61,7 @@ static const char *const kam_state_paths[KAM_HOMES] = {"/KAM/STATE",
 
 static void kam_halt(const char *why) {
     kam_puts(why);
+    kam_crypts_wipe();
     for (;;)
         kam_cpu_halt();
 }
@@ -102,6 +105,7 @@ static int kam_home;
 
 static int kam_mount(kam_vol_t *v, kam_u64 start, kam_u64 sectors) {
     kam_blk_init(&v->blk, kam_disk_read, &kam_disk, start, sectors);
+    kam_crypts_see(&v->blk);
     return kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK;
 }
 
@@ -153,6 +157,12 @@ static int kam_vols_next(kam_vols_t *w, kam_vol_t *v) {
     return kam_next_lv(w, v);
 }
 
+/* A part of logical volumes, or of btrfs on several partitions. */
+static void kam_add_part(kam_blk_t *b) {
+    if (!kam_pv_add(&kam_pvs, b))
+        kam_btrfs_add(b);
+}
+
 /* What has to be known before the first volume is mounted: the parts of
  * logical volumes, and those of btrfs on several partitions. */
 static void kam_find_parts(void) {
@@ -163,8 +173,8 @@ static void kam_find_parts(void) {
     while (kam_parts_next(&parts, &p)) {
         kam_blk_init(&kam_picked.blk, kam_disk_read, &kam_disk, p.start,
                      p.count);
-        if (!kam_pv_add(&kam_pvs, &kam_picked.blk))
-            kam_btrfs_add(&kam_picked.blk);
+        kam_crypts_see(&kam_picked.blk);
+        kam_add_part(&kam_picked.blk);
     }
 }
 
@@ -254,6 +264,36 @@ static int kam_mount_cd(void) {
     return 0;
 }
 
+static kam_u32 kam_key(void);
+
+/* 1 = the disk is open, and what is inside is known. */
+static int kam_unlock_disk(kam_luks_t *l) {
+    if (!kam_crypts_ask(l, kam_puts, kam_key, kam_map(), kam_top))
+        return 0;
+    kam_luks_blk(&kam_picked.blk, l);
+    kam_add_part(&kam_picked.blk);
+    return 1;
+}
+
+/* Find the volume with KAM.INI. name = "": the first one that fits. */
+static int kam_mount_own(const char *name) {
+    if (name[0])
+        return kam_mount_named(&kam_own, name);
+    return kam_disk.ratio == 1 ? kam_mount_disk() : kam_mount_cd();
+}
+
+/* KAM.INI may be on an encrypted disk: open one after the other until it is
+ * there. */
+static int kam_mount_locked(const char *name) {
+    kam_luks_t *l;
+    kam_u32 i;
+    for (i = 0; (l = kam_crypts_get(i)) != 0; i++) {
+        if (kam_unlock_disk(l) && kam_mount_own(name))
+            return 1;
+    }
+    return 0;
+}
+
 /* An installed KAM names its volume. No other one can take its place, or a
  * second KAM.INI would get around the password. */
 static void kam_open_volume(const kam_handoff_t *hand) {
@@ -261,13 +301,12 @@ static void kam_open_volume(const kam_handoff_t *hand) {
         kam_halt("KAM: the BIOS cannot read the boot drive, halting\n");
     kam_blk_init(&kam_whole, kam_disk_read, &kam_disk, 0, kam_disk.sectors);
     kam_find_parts();
-    if (hand->config_volume[0]) {
-        if (!kam_mount_named(&kam_own, hand->config_volume))
-            kam_halt("KAM: the volume with KAM.INI is missing, halting\n");
+    if (kam_mount_own(hand->config_volume) ||
+        kam_mount_locked(hand->config_volume))
         return;
-    }
-    if (!(kam_disk.ratio == 1 ? kam_mount_disk() : kam_mount_cd()))
-        kam_halt("KAM: no readable volume on the boot drive, halting\n");
+    kam_halt(hand->config_volume[0]
+                 ? "KAM: the volume with KAM.INI is missing, halting\n"
+                 : "KAM: no readable volume on the boot drive, halting\n");
 }
 
 /* The volume of an entry, 0 = it is not on the boot drive. */
@@ -368,6 +407,49 @@ static void kam_add_default(void) {
         kam_cfg.list.count--;
 }
 
+/* ---------------- encrypted disks ---------------- */
+
+/* The disks that KAM.INI wants open before the menu. */
+static void kam_unlock_first(void) {
+    kam_luks_t *l;
+    kam_u32 i;
+    for (i = 0; (l = kam_crypts_get(i)) != 0; i++) {
+        if (!l->open && kam_unlock_wanted(&kam_cfg, l))
+            kam_unlock_disk(l);
+    }
+}
+
+/* The disk of an entry. Returns the notice for the menu. */
+static const char *kam_unlock_entry(const kam_entry_t *e) {
+    kam_luks_t *l;
+    kam_u32 i;
+    for (i = 0; (l = kam_crypts_get(i)) != 0; i++) {
+        if (!l->open && kam_unlock_opens(e, l) && kam_unlock_disk(l))
+            return "KAM: the encrypted disk is open";
+    }
+    return "KAM: the encrypted disk is not open";
+}
+
+static void kam_add_unlocks(void) {
+    kam_luks_t *l;
+    kam_u32 i;
+    for (i = 0; (l = kam_crypts_get(i)) != 0; i++) {
+        if (!l->open)
+            kam_unlock_add(&kam_cfg.list, l);
+    }
+}
+
+/* The entries of all volumes behind those of KAM.INI. */
+static void kam_build_list(kam_list_place_t config) {
+    kam_list_back(&kam_cfg.list, config);
+    kam_add_bls();
+    kam_add_default();
+    kam_add_unlocks();
+    kam_recovery_add(&kam_cfg.list, 0);
+    kam_remember_load(&kam_disk, &kam_own.fs, kam_system,
+                      kam_state_paths[kam_home], &kam_cfg.list);
+}
+
 /* ---------------- keyboard and time ---------------- */
 
 /* BIOS scan codes of the cursor keys, from 0x47. */
@@ -462,14 +544,12 @@ static const kam_screen_t kam_scr = {
 
 static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice,
                                    int *edit) {
-    kam_usize sel;
+    kam_usize sel = kam_state_default(&kam_cfg);
     *edit = 0;
-    if (timeout == 0) {
-        sel = kam_state_default(&kam_cfg);
-    } else {
+    if (timeout != 0 || sel == KAM_MENU_STAY) {
         kam_last_second = kam_seconds();
-        sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout,
-                           kam_state_default(&kam_cfg), notice, edit);
+        sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout, sel, notice,
+                           edit);
         if (!*edit || kam_cfg.has_pw) /* else the editor comes at once */
             kam_scr_close();
     }
@@ -515,7 +595,7 @@ static kam_usize kam_read_password(char *pw) {
         if (key == '\r')
             return len;
         if (kam_password_key_in(pw, &len, key))
-            kam_putc('*');
+            kam_puts("*");
     }
 }
 
@@ -602,6 +682,7 @@ static const char *kam_boot_elf(const kam_entry_t *e, kam_fs_t *fs) {
         return "KAM: kernel does not fit in free RAM";
     kam_elf_commit((const kam_u8 *)file, segs, nseg);
     kam_puts("KAM: jumping to kernel.\n");
+    kam_crypts_wipe();
     ((kam_kernel_fn)entry)(kam_map());
     kam_halt("KAM: kernel returned, halting.\n");
     return "";
@@ -636,6 +717,7 @@ static void kam_relocate(void) {
 /* load.c calls the first byte after the header, see the linker script. */
 __attribute__((section(".text.entry"))) void
 kam_bios_main(const kam_handoff_t *hand) {
+    kam_list_place_t config;
     kam_usize timeout;
     const char *notice = "";
     kam_u8 *p;
@@ -649,17 +731,20 @@ kam_bios_main(const kam_handoff_t *hand) {
     kam_print_e820(kam_map());
     kam_open_volume(hand);
     kam_load_config();
-    kam_add_bls();
-    kam_add_default();
-    kam_recovery_add(&kam_cfg.list, 0);
-    kam_remember_load(&kam_disk, &kam_own.fs, kam_system,
-                      kam_state_paths[kam_home], &kam_cfg.list);
-    if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY)
+    config = kam_list_here(&kam_cfg.list);
+    kam_unlock_first();
+    kam_build_list(config);
+    if (kam_menu_empty(&kam_cfg.list))
         kam_halt("KAM: nothing bootable found, halting\n");
     /* An entry that cannot start leads back to the menu. */
     for (timeout = kam_cfg.timeout;; timeout = KAM_MENU_FOREVER) {
         int edit;
         kam_entry_t e = *kam_menu(timeout, notice, &edit);
+        if (e.kind == KAM_ENTRY_UNLOCK) {
+            notice = kam_unlock_entry(&e);
+            kam_build_list(config);
+            continue;
+        }
         kam_password_gate(); /* counts for one start, also an edited one */
         notice = kam_prepare_entry(&e, edit);
         if (!notice)

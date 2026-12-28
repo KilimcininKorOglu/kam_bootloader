@@ -182,11 +182,13 @@ kam_usize kam_menu_input(kam_menu_t *m, kam_u32 key) {
     return KAM_MENU_STAY;
 }
 
-/* The nth entry that menu shows, or KAM_MENU_STAY. */
+/* The nth entry that menu shows and that starts something, or
+ * KAM_MENU_STAY. */
 static kam_usize kam_nth(const kam_list_t *list, kam_u32 menu, kam_usize n) {
     kam_usize i;
     for (i = 0; i < list->count; i++) {
-        if (kam_shown(list, i, menu) && n-- == 0)
+        if (kam_shown(list, i, menu) &&
+            list->entries[i].kind != KAM_ENTRY_UNLOCK && n-- == 0)
             return i;
     }
     return KAM_MENU_STAY;
@@ -199,6 +201,15 @@ kam_usize kam_menu_default(const kam_list_t *list, kam_usize def) {
     if (i != KAM_MENU_STAY && list->entries[i].kind == KAM_ENTRY_MENU)
         i = kam_nth(list, list->entries[i].opens, 0);
     return i;
+}
+
+int kam_menu_empty(const kam_list_t *list) {
+    kam_usize i;
+    for (i = 0; i < list->count; i++) {
+        if (list->entries[i].kind == KAM_ENTRY_UNLOCK)
+            return 0;
+    }
+    return kam_menu_default(list, 0) == KAM_MENU_STAY;
 }
 
 /* The item of the open menu that starts entry i, or leads to it. */
@@ -347,6 +358,10 @@ kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
                        kam_usize timeout, kam_usize def, const char *notice,
                        int *edit) {
     static kam_menu_t m;
+    if (def == KAM_MENU_STAY) { /* only encrypted disks so far */
+        def = 0;
+        timeout = KAM_MENU_FOREVER;
+    }
     kam_menu_init(&m, list, scr->rows - KAM_MENU_TOP - KAM_MENU_BOTTOM);
     m.sel = kam_menu_item(&m, def);
     kam_menu_scroll(&m);

@@ -60,6 +60,7 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-bios-statedeny test-statedeny-x64 test-statedeny-aa64 \
   test-theme-x64 test-theme-aa64 test-bios-theme \
   test-bls-x64 test-bls-aa64 test-bios-bls \
+  test-luks-x64 test-luks-aa64 test-bios-luks \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
   test-bios-edit test-installed-x64 \
   test-secboot-x64 test-secboot-aa64
@@ -88,8 +89,8 @@ check-uefi:
 # src/bios is x86-only by design, hence absent from the aa64 list.
 # clang-cl is clang in cl mode; Debian and Ubuntu install no plain clang-cl.
 CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
-CL_X64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) '/DKAM_VERSION="0"' --target=x86_64-windows
-CL_AA64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) '/DKAM_VERSION="0"' --target=aarch64-windows
+CL_X64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) -Ithird_party/shim '/DKAM_VERSION="0"' --target=x86_64-windows
+CL_AA64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) -Ithird_party/shim '/DKAM_VERSION="0"' --target=aarch64-windows
 CL_SRCS_X64 := $(wildcard src/uefi/*.c src/core/*.c src/bios/*.c) \
                src/linux/vmlinuz.c
 CL_SRCS_AA64 := $(wildcard src/uefi/*.c src/core/*.c) \
@@ -131,7 +132,7 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
                 config entries menu sha256 fsdriver fs blk part lvm ext xfs btrfs \
-                unpack fat findbls bls version pe edit recovery state remember mem \
+                unpack json crypt luks unlock fat findbls bls version pe edit recovery state remember mem \
                 theme bmp paint
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o) $(THIRD_X64)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o) $(THIRD_AA64)
@@ -500,12 +501,18 @@ $(BUILD)/unit_theme: tests/unit_theme.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS
 	cc $(CORE_LINK) tests/unit_theme.c -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
+$(BUILD)/unit_unlock: tests/unit_unlock.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	cc $(CORE_LINK) tests/unit_unlock.c -o $@ \
+	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+
 unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls $(BUILD)/unit_state \
-  $(BUILD)/unit_theme
+  $(BUILD)/unit_theme $(BUILD)/unit_unlock
 	./$(BUILD)/unittest
 	./$(BUILD)/unit_bls
 	./$(BUILD)/unit_state
 	./$(BUILD)/unit_theme
+	./$(BUILD)/unit_unlock
 	python3 tests/test_tools.py
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO \
@@ -763,9 +770,9 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
-               entries menu sha256 fs blk part lvm ext xfs btrfs unpack fat findbls bls \
+               entries menu sha256 fs blk part lvm ext xfs btrfs unpack json crypt luks unlock fat findbls bls \
                version \
-               edit recovery state remember mem theme) $(THIRD_BIOS)
+               edit recovery state remember mem theme crypts) $(THIRD_BIOS)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
@@ -999,6 +1006,7 @@ test-bios-32bit: bios-img
 
 include secboot.mk
 include fstest.mk
+include lukstest.mk
 include blstest.mk
 include edittest.mk
 include insttest.mk

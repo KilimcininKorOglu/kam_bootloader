@@ -68,7 +68,6 @@ static const kam_u16 kam_scan_keys[] = {
     KAM_KEY_DELETE, KAM_KEY_PGUP, KAM_KEY_PGDN};
 
 #define KAM_SCAN_KEYS (sizeof(kam_scan_keys) / sizeof(kam_scan_keys[0]))
-#define KAM_SCAN_ESC 0x17u
 
 static kam_simple_text_out_t *kam_out(void *ctx) {
     return ((kam_system_table_t *)ctx)->con_out;

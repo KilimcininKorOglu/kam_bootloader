@@ -27,6 +27,7 @@
 #include "kam/screen.h"
 #include "kam/bzimage.h"
 #include "kam/fsdriver.h"
+#include "kam/unlock.h"
 
 #if defined(__x86_64__)
 #define KAM_ARCH_NAME "x86_64 UEFI"
@@ -76,6 +77,14 @@ static void kam_free(kam_boot_services_t *bs, void *p) {
         bs->free_pool(p);
 }
 
+/* Halt with a reason. The keys of encrypted disks must not stay in memory
+ * until somebody turns the computer off. */
+static void kam_stop(const char *why) {
+    kam_log(why);
+    kam_fsdrv_wipe();
+    kam_raw_halt();
+}
+
 /* ---------------- menu ---------------- */
 
 static int kam_has_input(const kam_system_table_t *st) {
@@ -94,9 +103,11 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
     kam_usize sel = kam_state_default(&kam_cfg);
     kam_screen_t scr;
     *edit = 0;
-    if (timeout == 0) {
+    if (timeout == 0 && sel != KAM_MENU_STAY) {
         kam_log("Booting default now.\n");
     } else if (!kam_screen_open(st, &scr)) {
+        if (sel == KAM_MENU_STAY)
+            kam_stop("KAM: no console for a passphrase, halting.\n");
         kam_log("KAM: no console for a menu, booting default.\n");
     } else {
         sel = kam_menu_run(&scr, &kam_cfg.list, timeout, sel, notice, edit);
@@ -238,6 +249,102 @@ static void kam_log_status(const char *what, kam_status_t s) {
     kam_log("\n");
 }
 
+/* ---------------- encrypted disks ---------------- */
+
+static void kam_ask_print(void *ctx, const char *text) {
+    (void)ctx;
+    kam_log(text);
+}
+
+/* The log does not tell how long the passphrase is. */
+static void kam_ask_star(void *ctx) {
+    (void)ctx;
+    kam_log_conout("*");
+}
+
+static kam_u32 kam_ask_key(void *ctx) {
+    kam_system_table_t *st = (kam_system_table_t *)ctx;
+    for (;;) {
+        kam_key_t key;
+        if (st->con_in->read_key(st->con_in, &key) != KAM_EFI_SUCCESS)
+            st->boot->stall(50000);
+        else
+            return key.scan == KAM_SCAN_ESC ? KAM_KEY_ESC : key.unicode;
+    }
+}
+
+static void *kam_mem_get(void *ctx, kam_u64 bytes) {
+    void *p = 0;
+    if (KAM_EFI_ERROR(((kam_boot_services_t *)ctx)
+                          ->alloc_pool(KAM_EFI_LOADER_DATA, bytes, &p)))
+        return 0;
+    return p;
+}
+
+static void kam_mem_put(void *ctx, void *at, kam_u64 bytes) {
+    (void)bytes;
+    kam_free((kam_boot_services_t *)ctx, at);
+}
+
+/* 1 = the disk is open now. */
+static int kam_unlock_disk(kam_ctx_t *c, kam_luks_t *l) {
+    kam_mem_t mem = {kam_mem_get, kam_mem_put, c->bs};
+    kam_asker_t a = {c->st, kam_ask_print, kam_ask_star, kam_ask_key, &mem};
+    if (!kam_has_input(c->st)) {
+        kam_log("KAM: no input for a passphrase\n");
+        return 0;
+    }
+    if (!kam_fsdrv_guard(c->bs)) {
+        kam_log("KAM: the key could not be wiped later, disk not opened\n");
+        return 0;
+    }
+    return kam_unlock_ask(l, &a);
+}
+
+/* The files of a disk that was opened. */
+static void kam_reread_disks(kam_ctx_t *c) {
+    kam_fsdrv_remove(c->bs);
+    kam_fsdrv_install(c->bs);
+}
+
+/* The disks that KAM.INI wants open before the menu. */
+static void kam_unlock_first(kam_ctx_t *c) {
+    kam_luks_t *l;
+    kam_u32 i;
+    int opened = 0;
+    for (i = 0; (l = kam_fsdrv_crypt(i)) != 0; i++) {
+        l->home = kam_unlock_wanted(&kam_cfg, l);
+        if (l->home && !l->open)
+            opened |= kam_unlock_disk(c, l);
+    }
+    if (opened)
+        kam_reread_disks(c);
+}
+
+/* The disk of an entry. Returns the notice for the menu. */
+static const char *kam_unlock_entry(kam_ctx_t *c, const kam_entry_t *e) {
+    kam_luks_t *l;
+    kam_u32 i;
+    for (i = 0; (l = kam_fsdrv_crypt(i)) != 0; i++) {
+        if (l->open || !kam_unlock_opens(e, l))
+            continue;
+        if (!kam_unlock_disk(c, l))
+            break;
+        kam_reread_disks(c);
+        return "KAM: the encrypted disk is open";
+    }
+    return "KAM: the encrypted disk is not open";
+}
+
+static void kam_add_unlocks(void) {
+    kam_luks_t *l;
+    kam_u32 i;
+    for (i = 0; (l = kam_fsdrv_crypt(i)) != 0; i++) {
+        if (!l->open)
+            kam_unlock_add(&kam_cfg.list, l);
+    }
+}
+
 /* ---------------- password gate ---------------- */
 
 /* Read one password line with '*' echo. Returns its length. */
@@ -262,10 +369,8 @@ static void kam_password_gate(kam_system_table_t *st) {
     int tries;
     if (!kam_cfg.has_pw)
         return;
-    if (!kam_has_input(st)) {
-        kam_log("KAM: no input for password, halting.\n");
-        kam_raw_halt();
-    }
+    if (!kam_has_input(st))
+        kam_stop("KAM: no input for password, halting.\n");
     for (tries = 0; tries < KAM_PW_TRIES; tries++) {
         char pw[KAM_PW_CHARS];
         int ok;
@@ -277,8 +382,7 @@ static void kam_password_gate(kam_system_table_t *st) {
             return;
         kam_log("KAM: wrong password\n");
     }
-    kam_log("KAM: access denied\n");
-    kam_raw_halt();
+    kam_stop("KAM: access denied\n");
 }
 
 /* ---------------- ELF ---------------- */
@@ -442,6 +546,7 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
     kam_raw_serial_init();
     if (KAM_EFI_ERROR(s) || !kam_store_map(&m)) {
         kam_raw_puts("KAM: ExitBootServices or its map failed, halting.\n");
+        kam_fsdrv_wipe(); /* the firmware may not have told us */
         kam_raw_halt();
     }
     kam_raw_puts("KAM: jumping to kernel.\n");
@@ -925,14 +1030,30 @@ static const char *kam_prepare_entry(kam_ctx_t *c, kam_entry_t *e, int edit) {
     return edit ? kam_edit_entry(c, e) : 0;
 }
 
+/* The entries of all disks behind those of KAM.INI. */
+static void kam_build_list(kam_ctx_t *c, kam_list_place_t config) {
+    kam_list_back(&kam_cfg.list, config);
+    kam_merge_scan(c);
+    kam_add_unlocks();
+    kam_recovery_add(&kam_cfg.list, !kam_secure_boot(c->st));
+    kam_remember_load(c->bs, c->own_root, &kam_cfg.list);
+}
+
 /* Let the user choose. The password counts for one start: the way back to
  * the menu locks it again. */
-static void kam_choose(kam_ctx_t *c, kam_entry_t *e) {
+static void kam_choose(kam_ctx_t *c, kam_list_place_t config,
+                       kam_entry_t *e) {
     kam_usize timeout = kam_cfg.timeout;
     const char *notice = "";
     int edit;
     for (;;) {
         *e = kam_cfg.list.entries[kam_menu(c->st, timeout, notice, &edit)];
+        timeout = KAM_MENU_FOREVER;
+        if (e->kind == KAM_ENTRY_UNLOCK) {
+            notice = kam_unlock_entry(c, e);
+            kam_build_list(c, config);
+            continue;
+        }
         kam_password_gate(c->st);
         notice = kam_prepare_entry(c, e, edit);
         if (!notice) {
@@ -941,7 +1062,6 @@ static void kam_choose(kam_ctx_t *c, kam_entry_t *e) {
             kam_log("\n");
             return;
         }
-        timeout = KAM_MENU_FOREVER;
     }
 }
 
@@ -960,19 +1080,20 @@ static kam_status_t kam_open_self(kam_ctx_t *c) {
 }
 
 static kam_status_t kam_run(kam_ctx_t *c) {
+    kam_list_place_t config;
     kam_entry_t e;
     kam_win_probe(c->root);
     kam_load_config(c);
     kam_load_theme(c);
+    config = kam_list_here(&kam_cfg.list);
     kam_fsdrv_install(c->bs);
-    kam_merge_scan(c);
-    kam_recovery_add(&kam_cfg.list, !kam_secure_boot(c->st));
-    kam_remember_load(c->bs, c->own_root, &kam_cfg.list);
-    if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY) {
+    kam_unlock_first(c);
+    kam_build_list(c, config);
+    if (kam_menu_empty(&kam_cfg.list)) {
         kam_log("KAM: nothing bootable found\n");
         return KAM_EFI_NOT_FOUND;
     }
-    kam_choose(c, &e);
+    kam_choose(c, config, &e);
     return kam_boot_entry(c, &e);
 }
 
@@ -1004,5 +1125,6 @@ kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
     }
     s = kam_run(&c);
     kam_fsdrv_remove(c.bs);
+    kam_fsdrv_unguard(c.bs);
     return s;
 }

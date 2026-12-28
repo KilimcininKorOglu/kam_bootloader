@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """licenses.py: write THIRD_PARTY_LICENSES.txt, the licence texts of the foreign
 code in a release. Every directory of third_party with C files is a component,
---add names one that comes from elsewhere. A component without a version or a
+its version is in the table of README.md there. --add names one that comes
+from elsewhere. A component without a version or a
 licence text stops the build.
 Usage: licenses.py --out FILE --third-party DIR [--add NAME VERSION FILE]...
 """
@@ -30,21 +31,17 @@ def read_text(path: str) -> str:
     return text
 
 
-def version_of(name: str, header: str) -> str:
-    """From #define NAME_VERSION "1.2" or the NAME_VERSION_MAJOR family."""
-    macro = rf'#define\s+{name.upper()}_VERSION'
-    whole = re.search(macro + r'\s+"([^"]+)"', header)
-    if whole:
-        return whole.group(1)
-    parts = [re.search(rf'{macro}_{part}\s+(\d+)', header)
-             for part in ('MAJOR', 'MINOR', 'RELEASE')]
-    if not all(parts):
-        raise SystemExit(f'licenses: {name}.h does not name its version')
-    return '.'.join(p.group(1) for p in parts if p)
+def version_of(name: str, readme: str) -> str:
+    row = re.search(rf'^\|\s*{re.escape(name)}\s*\|\s*([0-9.]+)\s*\|', readme,
+                    re.IGNORECASE | re.MULTILINE)
+    if not row:
+        raise SystemExit(f'licenses: README.md has no version of {name}')
+    return row.group(1)
 
 
 def vendored(root: str) -> List[Component]:
     found = []
+    readme = read_text(os.path.join(root, 'README.md'))
     for name in sorted(os.listdir(root)):
         where = os.path.join(root, name)
         if not os.path.isdir(where) or \
@@ -53,8 +50,7 @@ def vendored(root: str) -> List[Component]:
         texts = [read_text(os.path.join(where, 'LICENSE'))]
         if os.path.exists(os.path.join(where, 'NOTICE')):
             texts.append(read_text(os.path.join(where, 'NOTICE')))
-        header = read_text(os.path.join(where, name + '.h'))
-        found.append(Component(name, version_of(name, header), texts))
+        found.append(Component(name, version_of(name, readme), texts))
     if not found:
         raise SystemExit(f'licenses: no component in {root}')
     return found

@@ -5,7 +5,7 @@ Linux writes this tree to the images (tests/mkfixtures.py), and the tests
 write it to a directory of the host to know what has to be there. So the
 content must be the same on every machine. It also has to pack well: the
 images are in the repository.
-Usage: fixture_tree.py DIRECTORY full|small|boot|lv|packed|system
+Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system
        fixture_tree.py PARTITION wraps
 """
 import os
@@ -119,6 +119,13 @@ def make_lv(root: str) -> None:
     write(root, 'boot/one', b'x')
 
 
+def make_tiny(root: str) -> None:
+    """For encrypted volumes, which nothing can pack. No two sectors are the
+    same here either."""
+    write(root, 'vmlinuz', b''.join(b'%07d\n' % i for i in range(12500)))
+    write(root, 'boot/one', b'x')
+
+
 def make_packed(root: str) -> None:
     """Text of every size class that btrfs packs: in the item, one sector,
     more than one extent of 128KB, and data that does not pack at all."""
@@ -155,7 +162,7 @@ def wraps(device: str) -> bool:
 
 
 TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot,
-         'lv': make_lv, 'packed': make_packed, 'system': make_system}
+         'lv': make_lv, 'tiny': make_tiny, 'packed': make_packed, 'system': make_system}
 
 if __name__ == '__main__':
     if sys.argv[2] == 'wraps':

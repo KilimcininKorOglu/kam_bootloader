@@ -7,6 +7,7 @@
 #include "kam/fs.h"
 #include "kam/lvm.h"
 #include "kam/part.h"
+#include "kam/unlock.h"
 
 #define KAM_DRV_CHUNK 0x4000u /* sectors in one firmware call: 8MB */
 #define KAM_FILE_NAME 256u    /* 16-bit units with the terminator */
@@ -48,6 +49,16 @@ static kam_volume_t *kam_volumes;
 static kam_pvs_t kam_pvs;
 static kam_drv_disk_t kam_pv_disks[KAM_PVS_MAX];
 static kam_drv_disk_t kam_bt_disks[KAM_BTRFS_DEVS];
+
+/* The encrypted disks. They stay when the driver is installed again. */
+typedef struct kam_crypt {
+    kam_drv_disk_t disk;
+    kam_luks_t luks;
+} kam_crypt_t;
+
+static kam_crypt_t kam_crypts[KAM_CRYPTS_MAX];
+static kam_u32 kam_crypt_count;
+static void *kam_guard_event;
 
 static kam_status_t kam_drv_status(kam_fs_status_t s) {
     switch (s) {
@@ -307,8 +318,8 @@ static int kam_has_partitions(kam_volume_t *v) {
 }
 
 /* v->blk = dev. 0 = it is no disk, or one with partitions. */
-static int kam_open_dev(kam_boot_services_t *bs, kam_handle_t dev,
-                         kam_volume_t *v) {
+static int kam_open_raw(kam_boot_services_t *bs, kam_handle_t dev,
+                        kam_volume_t *v) {
     kam_block_io_t *bio = 0;
     const kam_block_media_t *m;
     if (KAM_EFI_ERROR(
@@ -329,6 +340,45 @@ static int kam_open_dev(kam_boot_services_t *bs, kam_handle_t dev,
     kam_blk_init(&v->blk, kam_drv_read, &v->disk, 0,
                  (m->last_block + 1) * (m->block_size / KAM_SECTOR));
     return m->logical_partition || !kam_has_partitions(v);
+}
+
+/* The entry of an encrypted disk, a new one when it is not known yet. */
+static kam_crypt_t *kam_find_crypt(kam_volume_t *v) {
+    static kam_luks_t l;
+    kam_crypt_t *c;
+    kam_u32 i;
+    if (!kam_luks_probe(&l, &v->blk))
+        return 0;
+    for (i = 0; i < kam_crypt_count; i++) {
+        if (kam_crypts[i].disk.dev == v->dev)
+            return &kam_crypts[i];
+    }
+    if (kam_crypt_count == KAM_CRYPTS_MAX)
+        return 0;
+    c = &kam_crypts[kam_crypt_count++];
+    c->disk = v->disk;
+    c->luks = l;
+    c->luks.ctx = &c->disk;
+    return c;
+}
+
+/* v gets the disk dev. When that is encrypted and open, v reads what is
+ * inside. */
+static int kam_open_dev(kam_boot_services_t *bs, kam_handle_t dev,
+                        kam_volume_t *v) {
+    kam_crypt_t *c;
+    if (!kam_open_raw(bs, dev, v))
+        return 0;
+    c = kam_find_crypt(v);
+    if (c && c->luks.open)
+        kam_luks_blk(&v->blk, &c->luks);
+    return 1;
+}
+
+/* What reads the disk of v after v is gone. */
+static void *kam_keep_disk(const kam_volume_t *v, kam_drv_disk_t *slot) {
+    *slot = v->disk;
+    return v->blk.ctx == &v->disk ? slot : v->blk.ctx;
 }
 
 /* Read the file system of dev into v. 1 = KAM can read it. */
@@ -374,10 +424,8 @@ static void kam_connect_disks(kam_boot_services_t *bs) {
 /* A disk without a file system may belong to logical volumes. */
 static void kam_add_pv(kam_volume_t *v) {
     kam_u32 n = kam_pvs.count;
-    if (kam_pv_add(&kam_pvs, &v->blk)) {
-        kam_pv_disks[n] = v->disk;
-        kam_pvs.pv[n].ctx = &kam_pv_disks[n];
-    }
+    if (kam_pv_add(&kam_pvs, &v->blk))
+        kam_pvs.pv[n].ctx = kam_keep_disk(v, &kam_pv_disks[n]);
 }
 
 /* The path of a logical volume: the disk where it starts, then its own ID.
@@ -465,8 +513,8 @@ static void kam_find_members(kam_boot_services_t *bs, const kam_handle_t *devs,
         if (kam_has_fs(bs, devs[i]) || !kam_open_dev(bs, devs[i], v) ||
             !kam_btrfs_add(&v->blk))
             continue;
-        kam_bt_disks[found] = v->disk;
-        kam_btrfs_last()->ctx = &kam_bt_disks[found++];
+        kam_btrfs_last()->ctx = kam_keep_disk(v, &kam_bt_disks[found]);
+        found++;
     }
 }
 
@@ -474,6 +522,7 @@ void kam_fsdrv_install(kam_boot_services_t *bs) {
     kam_handle_t *devs = 0;
     kam_volume_t *v = 0; /* a volume that no device took yet */
     kam_usize n = 0, i;
+    kam_pvs.count = 0;
     kam_connect_disks(bs);
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL, &KAM_GUID_BLOCK_IO,
                                           0, &n, &devs)))
@@ -511,11 +560,62 @@ void kam_fsdrv_remove(kam_boot_services_t *bs) {
     }
 }
 
+/* ---------------- encrypted disks ---------------- */
+
+#define KAM_EVT_EXIT_BOOT 0x201u
+#define KAM_TPL_CALLBACK 8u
+
+kam_luks_t *kam_fsdrv_crypt(kam_u32 number) {
+    return number < kam_crypt_count ? &kam_crypts[number].luks : 0;
+}
+
+void kam_fsdrv_wipe(void) {
+    kam_u32 i;
+    for (i = 0; i < kam_crypt_count; i++)
+        kam_luks_close(&kam_crypts[i].luks);
+}
+
+static void kam_on_exit(void *event, void *ctx) {
+    (void)event;
+    (void)ctx;
+    kam_fsdrv_wipe();
+}
+
+int kam_fsdrv_guard(kam_boot_services_t *bs) {
+    return kam_guard_event ||
+           !KAM_EFI_ERROR(bs->create_event(KAM_EVT_EXIT_BOOT, KAM_TPL_CALLBACK,
+                                           kam_on_exit, 0, &kam_guard_event));
+}
+
+void kam_fsdrv_unguard(kam_boot_services_t *bs) {
+    kam_fsdrv_wipe();
+    if (kam_guard_event)
+        bs->close_event(kam_guard_event);
+    kam_guard_event = 0;
+}
+
 int kam_fsdrv_owns(kam_boot_services_t *bs, kam_handle_t dev) {
     kam_fs_proto_t *fs = 0;
     return !KAM_EFI_ERROR(
                bs->handle_proto(dev, &KAM_GUID_SIMPLE_FS, (void **)&fs)) &&
            fs->open_volume == kam_v_open;
+}
+
+/* The disk below v, of a logical volume the one where it starts. */
+static kam_handle_t kam_disk_of(const kam_volume_t *v) {
+    return v->devpath ? kam_pv_disks[v->lv.seg[0].pv[0]].dev : v->disk.dev;
+}
+
+int kam_fsdrv_home(kam_handle_t dev) {
+    const kam_volume_t *v = kam_volumes;
+    kam_u32 i;
+    while (v && v->dev != dev)
+        v = v->next;
+    for (i = 0; v && i < kam_crypt_count; i++) {
+        if (kam_crypts[i].disk.dev == kam_disk_of(v))
+            return kam_crypts[i].luks.home;
+    }
+    return 0;
 }
 
 int kam_fsdrv_system(kam_boot_services_t *bs, kam_handle_t dev, kam_u64 *pos,

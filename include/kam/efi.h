@@ -85,6 +85,8 @@ typedef struct kam_simple_text_out {
 /* Forward: full definition follows below (needed by kam_system_table_t). */
 typedef struct kam_boot_services kam_boot_services_t;
 
+#define KAM_SCAN_ESC 0x17u
+
 typedef struct kam_key {
     kam_u16 scan;
     kam_char16 unicode;
@@ -384,11 +386,13 @@ struct kam_boot_services {
     kam_get_map_fn get_map; /* +56 */
     kam_alloc_pool_fn alloc_pool;   /* +64 */
     kam_free_pool_fn free_pool; /* +72 */
-    void *create_event;     /* +80 */
+    kam_status_t (*create_event)(kam_u32 type, kam_usize tpl,
+                                 void (*notify)(void *event, void *ctx),
+                                 void *ctx, void **event); /* +80 */
     void *set_timer;        /* +88 */
     void *wait_event;       /* +96 */
     void *signal_event;     /* +104 */
-    void *close_event;      /* +112 */
+    kam_status_t (*close_event)(void *event); /* +112 */
     void *check_event;      /* +120 */
     kam_install_proto_fn install_proto; /* +128 */
     void *reinstall_proto;  /* +136 */

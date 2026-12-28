@@ -3,6 +3,7 @@
  * no longer needs the memory. */
 
 #include "kam/bios_linux.h"
+#include "kam/bios_crypts.h"
 #include "kam/bios_addrs.h"
 #include "kam/bzimage.h"
 
@@ -251,5 +252,6 @@ const char *kam_bios_linux(const kam_linux_boot_t *b) {
     if (why)
         return why;
     kam_fill_params(b, head, kernel.at, &ird);
+    kam_crypts_wipe();
     kam_enter(kernel.at + KAM_BZ_ENTRY_64);
 }
