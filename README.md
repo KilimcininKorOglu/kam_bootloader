@@ -49,16 +49,19 @@ tests/         -> host unit tests (no firmware needed)
 macOS:
 
 ```sh
-brew install nasm lld llvm qemu lizard-analyzer
+brew install nasm lld llvm qemu lizard-analyzer osslsigncode
 ```
 
 Linux (same as CI):
 
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
-  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx
+  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx \
+  osslsigncode zstd
 pipx install lizard
 ```
+
+The Secure Boot targets download about 11 MB of pinned Ubuntu packages.
 
 On Linux the Makefile defaults (Homebrew paths) are overridden:
 
@@ -119,6 +122,7 @@ make run-aa64
 | `test-bios-config`, `test-bios-bigfile` | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
 | `test-bios-pwd`, `test-bios-pwdbad`     | BIOS password: right, wrong and broken                                                                                     |
 | `test-noacpi-aa64`                      | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
+| `test-secboot-x64`, `test-secboot-aa64` | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                       |
 | `complexity`                            | No function above cyclomatic complexity 10                                                                                 |
 
 Two more targets boot a kernel that you supply. They are not part of
@@ -177,6 +181,41 @@ itself is never written anywhere.
   reads the first FAT16 or FAT32 partition of an MBR disk, or the FAT
   boot image of a CD.
 - Anyone who can write to the ESP can remove the password lines.
+
+## Secure Boot
+
+PCs with Secure Boot on start only signed programs. KAM uses shim, a
+small loader that Microsoft signed: shim starts KAM, and KAM is signed
+with your own key. You add the key once, on the PC itself.
+
+1. Make a key. Keep `kam.key` secret and outside the repository:
+
+   ```sh
+   openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+     -subj "/CN=My KAM key" -keyout kam.key -out kam.crt
+   ```
+
+2. Build the USB image. The build downloads shim from Ubuntu and checks
+   its SHA-256:
+
+   ```sh
+   make usb-secboot-img SB_KEY=/path/kam.key SB_CERT=/path/kam.crt
+   ```
+
+3. Write `build/usb_secboot.img` to a USB stick and start the PC from it.
+   The first start shows `Security Violation`. Press Enter, press any key
+   within 10 seconds, then select: Enroll key from disk, the USB volume,
+   `kam-secure-boot.cer`, Continue, Yes, Reboot.
+
+- Sign your kernels and `.EFI` programs with the same key:
+  `osslsigncode sign -h sha256 -certs kam.crt -key kam.key -in vmlinuz -out vmlinuz.signed`.
+  Programs signed by Microsoft start too.
+- `[kernel]` entries do not start while Secure Boot is on, because an ELF
+  file carries no signature.
+- `KAM.INI` and the initrd are not signed. Anyone who can write to the
+  ESP can change them, the kernel command line included.
+- On some PCs you must first allow the "Microsoft 3rd Party UEFI CA" in
+  the firmware settings.
 
 ## Image builders
 

@@ -11,6 +11,9 @@ static const char KAM_WANT_INITRD[] = "KAM-INITRD-DATA";
 
 static const kam_initrd_path_t kam_path = KAM_INITRD_PATH_INIT;
 
+/* shim refuses a .data section without file content (test-secboot-*). */
+__attribute__((used)) static kam_u32 kam_data_content = 1;
+
 static int kam_cmdline_ok(const kam_loaded_image_t *li) {
     const kam_char16 *s = (const kam_char16 *)li->load_options;
     kam_usize i;

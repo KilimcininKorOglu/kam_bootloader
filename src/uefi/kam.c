@@ -20,6 +20,7 @@
 #include "kam/acpi.h"
 #include "kam/devpath.h"
 #include "kam/ramdisk.h"
+#include "kam/secure.h"
 
 #if defined(__x86_64__)
 #define KAM_ARCH_NAME "x86_64 UEFI"
@@ -46,6 +47,7 @@ typedef struct kam_ctx {
     kam_system_table_t *st;
     kam_boot_services_t *bs;
     kam_handle_t our_dev;
+    const kam_u8 *our_path; /* device path of our own file, may be 0 */
     kam_file_proto_t *own_root; /* KAM.INI and BOOT.LOG live here */
     kam_file_proto_t *root;     /* our own volume, then the selected one */
 } kam_ctx_t;
@@ -433,7 +435,12 @@ static void kam_find_serial(const kam_system_table_t *st) {
 static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
     kam_fw_map_t m;
     kam_u64 entry = 0;
-    kam_status_t s = kam_alloc_map(c->bs, &m);
+    kam_status_t s;
+    if (kam_secure_boot(c->st)) { /* an ELF file carries no signature */
+        kam_log("KAM: Secure Boot is on, an ELF kernel cannot be verified\n");
+        return KAM_EFI_UNSUPPORTED;
+    }
+    s = kam_alloc_map(c->bs, &m);
     if (KAM_EFI_ERROR(s)) {
         kam_log("KAM: GetMemoryMap failed\n");
         return s;
@@ -516,7 +523,9 @@ static kam_status_t kam_chainload(kam_ctx_t *c, kam_handle_t dev,
     kam_log_flush(c->own_root);
     path = kam_file_devpath(c->bs, dev, file);
     if (path) {
-        s = c->bs->load_image(0, c->image, path, 0, 0, &child);
+        s = kam_load_image(c->bs, c->image, path, &child);
+        if (KAM_EFI_ERROR(s))
+            kam_log_status("KAM: LoadImage", s);
         if (!KAM_EFI_ERROR(s) && child)
             s = c->bs->start_image(child, 0, 0);
         kam_free(c->bs, path);
@@ -629,7 +638,7 @@ static kam_status_t kam_load_linux(kam_ctx_t *c, const kam_entry_t *e,
     kam_status_t s;
     if (!path)
         return KAM_EFI_NOT_FOUND;
-    s = c->bs->load_image(0, c->image, path, 0, 0, kernel);
+    s = kam_load_image(c->bs, c->image, path, kernel);
     kam_free(c->bs, path);
     return s;
 }
@@ -756,6 +765,12 @@ static int kam_is_listed(const kam_entry_t *e) {
     return 0;
 }
 
+/* This program under another name: shim starts it as GRUBX64.EFI. */
+static int kam_is_self(const kam_ctx_t *c, const kam_entry_t *e) {
+    return c->our_path && e->dev == c->our_dev &&
+           kam_devpath_names(c->our_path, e->path);
+}
+
 /* Byte loop: a struct assignment would call memcpy (freestanding). */
 static void kam_copy_entry(kam_entry_t *dst, const kam_entry_t *src) {
     kam_usize i;
@@ -770,7 +785,7 @@ static void kam_merge_scan(kam_ctx_t *c) {
     for (i = 0; i < kam_cfg.count; i++)
         kam_cfg.entries[i].dev = c->our_dev; /* the config has no volumes */
     for (i = 0; i < n && kam_cfg.count < KAM_SCAN_MAX; i++) {
-        if (!kam_is_listed(&kam_scanout[i]))
+        if (!kam_is_listed(&kam_scanout[i]) && !kam_is_self(c, &kam_scanout[i]))
             kam_copy_entry(&kam_cfg.entries[kam_cfg.count++],
                            &kam_scanout[i]);
     }
@@ -805,6 +820,7 @@ static kam_status_t kam_open_self(kam_ctx_t *c) {
     if (KAM_EFI_ERROR(s) || !li)
         return KAM_EFI_NOT_FOUND;
     c->our_dev = li->dev_handle;
+    c->our_path = (const kam_u8 *)li->filepath;
     s = kam_fs_open_volume(c->bs, c->our_dev, &c->own_root);
     c->root = c->own_root;
     return KAM_EFI_ERROR(s) || !c->root ? KAM_EFI_NOT_FOUND : KAM_EFI_SUCCESS;
@@ -821,6 +837,7 @@ kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
     c.st = st;
     c.bs = st->boot;
     c.our_dev = 0;
+    c.our_path = 0;
     c.root = 0;
     c.own_root = 0;
     kam_log_init(st);

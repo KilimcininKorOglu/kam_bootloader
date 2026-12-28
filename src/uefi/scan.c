@@ -86,10 +86,13 @@ static int kam_scan_wants(const kam_scan_job_t *j, const kam_char16 *name,
     /* The whole name: OLDKERNEL.ELF must not become the default entry. */
     int kernel = kam_strlen16(name) == 10 && kam_tail_eq(name, "KERNEL.ELF");
     int efi = kam_tail_eq(name, ".EFI");
-    /* On our own volume the default loader is this program. On another
-     * one it starts that system. */
+    /* On our own volume the default loader is this program, or shim that
+     * starts it, and MM*.EFI is shim's key manager. On another volume the
+     * default loader starts that system. */
     int self = j->own && (kam_tail_eq(name, "BOOTX64.EFI") ||
-                          kam_tail_eq(name, "BOOTAA64.EFI"));
+                          kam_tail_eq(name, "BOOTAA64.EFI") ||
+                          kam_tail_eq(name, "MMX64.EFI") ||
+                          kam_tail_eq(name, "MMAA64.EFI"));
     switch (j->pass) {
     case 0:
         *kind = KAM_ENTRY_ELF;

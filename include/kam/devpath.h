@@ -5,6 +5,7 @@
  * by an end node (type 0x7F, subtype 0xFF). */
 
 #include "types.h"
+#include "menu.h"
 
 /* Bytes before the end node, or 0 when the path is broken. */
 static inline kam_usize kam_devpath_len(const kam_u8 *p) {
@@ -16,6 +17,26 @@ static inline kam_usize kam_devpath_len(const kam_u8 *p) {
         off += len;
     }
     return off;
+}
+
+/* The first file path node (type 4, subtype 4) of path names this file.
+ * file is upper or lower case ASCII, NUL-terminated. */
+static inline int kam_devpath_names(const kam_u8 *path, const kam_u16 *file) {
+    kam_usize len = kam_devpath_len(path);
+    kam_usize off = 0, end, i;
+    while (off < len && (path[off] != 4 || path[off + 1] != 4))
+        off += (kam_usize)path[off + 2] | ((kam_usize)path[off + 3] << 8);
+    if (off >= len)
+        return 0;
+    end = off + ((kam_usize)path[off + 2] | ((kam_usize)path[off + 3] << 8));
+    for (i = off + 4; i + 1 < end; i += 2, file++) {
+        kam_u16 c = (kam_u16)(path[i] | (path[i + 1] << 8));
+        if (kam_fold(c) != kam_fold(*file))
+            return 0;
+        if (c == 0)
+            return 1;
+    }
+    return *file == 0;
 }
 
 /* path is the device parent or something behind it. */

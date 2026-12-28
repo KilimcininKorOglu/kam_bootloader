@@ -26,7 +26,7 @@ KAM_HEADERS := include/kam/efi.h include/kam/types.h include/kam/console.h \
                include/kam/gop.h include/kam/linux.h \
                include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h \
                include/kam/acpi.h include/kam/devpath.h include/kam/ramdisk.h \
-               include/kam/menu.h include/kam/password.h
+               include/kam/menu.h include/kam/password.h include/kam/secure.h
 KERN_HEADERS := include/kam/types.h include/kam/memmap.h \
                 include/kam/elf.h include/kam/raw_serial.h
 
@@ -50,7 +50,8 @@ test-all: test-bios unittest complexity check-msvc \
   test-bios-pwd test-bios-pwdbad \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
-  test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64
+  test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
+  test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
 all: bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64
@@ -81,7 +82,7 @@ CL_AA64 := $(CLANG_CL) /c /Iinclude --target=aarch64-windows
 CL_SRCS_X64 := src/uefi/kam.c src/uefi/scan.c src/uefi/iso.c \
                src/uefi/config.c src/uefi/gop.c src/uefi/linux.c \
                src/uefi/sha256.c src/uefi/bootlog.c src/uefi/ramdisk.c \
-               src/uefi/hello.c \
+               src/uefi/secure.c src/uefi/hello.c \
                src/uefi/hello2.c src/uefi/hello3.c src/linux/vmlinuz.c \
                src/bios/stage2_main.c src/bios/disk.c src/bios/fat.c
 CL_SRCS_AA64 := src/uefi/kam.c src/uefi/linux.c src/kernel/kam_kernel.c \
@@ -176,7 +177,15 @@ $(BUILD)/ramdisk_aa64.o: src/uefi/ramdisk.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_AA64) $(CFLAGS) src/uefi/ramdisk.c -o $@
 
-UEFI_MODULES := kam scan iso config gop linux sha bootlog ramdisk
+$(BUILD)/secure_x64.o: src/uefi/secure.c $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_X64) $(CFLAGS) src/uefi/secure.c -o $@
+
+$(BUILD)/secure_aa64.o: src/uefi/secure.c $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_AA64) $(CFLAGS) src/uefi/secure.c -o $@
+
+UEFI_MODULES := kam scan iso config gop linux sha bootlog ramdisk secure
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -831,6 +840,8 @@ test-bios-32bit: bios-img
 	python3 tools/drive_boot.py $(BUILD)/test_bios_32bit.log 20 'no 64-bit CPU' '' 1 -- \
 	  qemu-system-x86_64 -cpu qemu32 -drive format=raw,file=$(BUILD)/bios.img \
 	  -nographic -net none
+
+include secboot.mk
 
 clean:
 	rm -rf $(BUILD)

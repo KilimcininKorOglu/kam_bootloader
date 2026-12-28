@@ -54,16 +54,20 @@ tests/         -> host birim testleri (firmware gerekmez)
 macOS:
 
 ```sh
-brew install nasm lld llvm qemu lizard-analyzer
+brew install nasm lld llvm qemu lizard-analyzer osslsigncode
 ```
 
 Linux (CI ile aynı):
 
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
-  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx
+  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx \
+  osslsigncode zstd
 pipx install lizard
 ```
+
+Secure Boot hedefleri, sürümü sabitlenmiş yaklaşık 11 MB Ubuntu paketi
+indirir.
 
 Linux'ta Makefile varsayılanları (Homebrew yolları) şöyle geçersiz
 kılınır:
@@ -126,6 +130,7 @@ piksellerini doğrular.
 | `test-bios-config`, `test-bios-bigfile` | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
 | `test-bios-pwd`, `test-bios-pwdbad`     | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
 | `test-noacpi-aa64`                      | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
+| `test-secboot-x64`, `test-secboot-aa64` | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                      |
 | `complexity`                            | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
@@ -184,6 +189,43 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
   `[kernel]` girdilerini başlatır, diğerleri için mesaj gösterir. MBR
   diskte ilk FAT16 veya FAT32 bölümünü, CD'de FAT açılış imajını okur.
 - ESP'ye yazabilen herkes parola satırlarını silebilir.
+
+## Secure Boot
+
+Secure Boot açık bilgisayarlar yalnızca imzalı programları başlatır. KAM
+bunun için shim kullanır: Microsoft'un imzaladığı bu küçük yükleyici
+KAM'ı başlatır, KAM ise sizin anahtarınızla imzalanır. Anahtarı
+bilgisayara bir kez tanıtırsınız.
+
+1. Anahtar üretin. `kam.key` dosyasını gizli ve deponun dışında tutun:
+
+   ```sh
+   openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+     -subj "/CN=My KAM key" -keyout kam.key -out kam.crt
+   ```
+
+2. USB imajını derleyin. Derleme shim'i Ubuntu'dan indirir ve SHA-256
+   değerini denetler:
+
+   ```sh
+   make usb-secboot-img SB_KEY=/yol/kam.key SB_CERT=/yol/kam.crt
+   ```
+
+3. `build/usb_secboot.img` dosyasını USB belleğe yazın ve bilgisayarı
+   oradan başlatın. İlk açılışta `Security Violation` görünür. Enter'a,
+   ardından 10 saniye içinde herhangi bir tuşa basın. Sırayla şunları
+   seçin: Enroll key from disk, USB birimi, `kam-secure-boot.cer`,
+   Continue, Yes, Reboot.
+
+- Çekirdeklerinizi ve `.EFI` programlarınızı aynı anahtarla imzalayın:
+  `osslsigncode sign -h sha256 -certs kam.crt -key kam.key -in vmlinuz -out vmlinuz.signed`.
+  Microsoft imzalı programlar da başlar.
+- ELF dosyası imza taşımadığı için `[kernel]` girdileri Secure Boot
+  açıkken başlamaz.
+- `KAM.INI` ve initrd imzalı değildir. ESP'ye yazabilen herkes, çekirdek
+  komut satırı dahil, bunları değiştirebilir.
+- Bazı bilgisayarlarda önce firmware ayarlarından "Microsoft 3rd Party
+  UEFI CA" seçeneğine izin vermeniz gerekir.
 
 ## İmaj üreticiler
 

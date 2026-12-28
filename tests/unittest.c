@@ -11,6 +11,7 @@
 #include "kam/elf.h"
 #include "kam/config.h"
 #include "kam/console.h"
+#include "kam/devpath.h"
 #include "kam/fat.h"
 #include "kam/iso.h"
 #include "kam/memmap.h"
@@ -517,6 +518,26 @@ static void test_acpi(void) {
     CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
 }
 
+/* The loader finds its own file by the device path the firmware gives. */
+static void test_devpath_names(void) {
+    static const kam_u16 self[] = {'\\', 'g', '.', 'e', 'f', 'i', 0};
+    static const kam_u16 more[] = {'\\', 'G', '.', 'E', 'F', 'I', 'X', 0};
+    static const kam_u16 less[] = {'\\', 'G', '.', 'E', 'F', 0};
+    /* A partition node, the file node, the end node. */
+    kam_u8 path[] = {4, 1, 8, 0, 1, 2, 3, 4,
+                     4, 4, 18, 0, '\\', 0, 'G', 0, '.', 0, 'E', 0,
+                     'F', 0, 'I', 0, 0, 0,
+                     0x7F, 0xFF, 4, 0};
+    CHECK(kam_devpath_names(path, self));
+    CHECK(!kam_devpath_names(path, more));
+    CHECK(!kam_devpath_names(path, less));
+    path[8] = 3; /* no file node at all */
+    CHECK(!kam_devpath_names(path, self));
+    path[8] = 4;
+    path[10] = 0; /* a node without a length */
+    CHECK(!kam_devpath_names(path, self));
+}
+
 /* A sparse disk: sectors nobody wrote read as zero. */
 #define DISK_SLOTS 24
 #define VOL 2048u /* partition start */
@@ -769,6 +790,7 @@ static void test_memmap_top(void) {
 
 int main(void) {
     test_acpi();
+    test_devpath_names();
     test_fat();
     test_memmap_top();
     test_console();
