@@ -160,12 +160,12 @@ $(BUILD)/bootlog_aa64.o: src/uefi/bootlog.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_AA64) $(CFLAGS) src/uefi/bootlog.c -o $@
 
-$(BUILD)/BOOTX64.EFI: $(BUILD)/kam_x64.o $(BUILD)/scan_x64.o $(BUILD)/iso_x64.o $(BUILD)/config_x64.o $(BUILD)/gop_x64.o $(BUILD)/linux_x64.o $(BUILD)/sha_x64.o $(BUILD)/bootlog_x64.o linker/uefi_x64.ld
+$(BUILD)/BOOTX64.EFI: $(BUILD)/kam_x64.o $(BUILD)/scan_x64.o $(BUILD)/iso_x64.o $(BUILD)/config_x64.o $(BUILD)/gop_x64.o $(BUILD)/linux_x64.o $(BUILD)/sha_x64.o $(BUILD)/bootlog_x64.o
 	@test -x $(LD_LLD) || (echo "ld.lld missing: brew install lld"; exit 1)
 	$(LD_LLD) -flavor link -subsystem:efi_application -entry:efi_main \
 	  -out:$@ $(BUILD)/kam_x64.o $(BUILD)/scan_x64.o $(BUILD)/iso_x64.o $(BUILD)/config_x64.o $(BUILD)/gop_x64.o $(BUILD)/linux_x64.o $(BUILD)/sha_x64.o $(BUILD)/bootlog_x64.o
 
-$(BUILD)/BOOTAA64.EFI: $(BUILD)/kam_aa64.o $(BUILD)/scan_aa64.o $(BUILD)/iso_aa64.o $(BUILD)/config_aa64.o $(BUILD)/gop_aa64.o $(BUILD)/linux_aa64.o $(BUILD)/sha_aa64.o $(BUILD)/bootlog_aa64.o linker/uefi_aa64.ld
+$(BUILD)/BOOTAA64.EFI: $(BUILD)/kam_aa64.o $(BUILD)/scan_aa64.o $(BUILD)/iso_aa64.o $(BUILD)/config_aa64.o $(BUILD)/gop_aa64.o $(BUILD)/linux_aa64.o $(BUILD)/sha_aa64.o $(BUILD)/bootlog_aa64.o
 	@test -x $(LD_LLD) || (echo "ld.lld missing: brew install lld"; exit 1)
 	$(LD_LLD) -flavor link -subsystem:efi_application -entry:efi_main \
 	  -out:$@ $(BUILD)/kam_aa64.o $(BUILD)/scan_aa64.o $(BUILD)/iso_aa64.o $(BUILD)/config_aa64.o $(BUILD)/gop_aa64.o $(BUILD)/linux_aa64.o $(BUILD)/sha_aa64.o $(BUILD)/bootlog_aa64.o
@@ -707,14 +707,6 @@ test-bios-badaddr: $(BUILD)/bios_bad_low.img $(BUILD)/bios_bad_unmapped.img $(BU
 	$(call bios_refuses,unmapped,2048)
 	$(call bios_refuses,noram,128)
 
-# A CPU without long mode gets a message, not a reset loop.
-test-bios-32bit: bios-img
-	python3 tools/drive_boot.py $(BUILD)/test_bios_32bit.log 20 'no 64-bit CPU' '' 1 -- \
-	  qemu-system-x86_64 -cpu qemu32 -drive format=raw,file=$(BUILD)/bios.img \
-	  -nographic -net none
-
-clean:
-	rm -rf $(BUILD)
 # A memory map with more entries than fit stops the boot: this loader has
 # room for two, and the BIOS of the test machine reports more.
 $(BUILD)/bios_smallmap.img: bios-img
@@ -729,3 +721,11 @@ test-bios-bigmap: $(BUILD)/bios_smallmap.img
 	  -nographic -net none
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_bigmap.log
 
+# A CPU without long mode gets a message, not a reset loop.
+test-bios-32bit: bios-img
+	python3 tools/drive_boot.py $(BUILD)/test_bios_32bit.log 20 'no 64-bit CPU' '' 1 -- \
+	  qemu-system-x86_64 -cpu qemu32 -drive format=raw,file=$(BUILD)/bios.img \
+	  -nographic -net none
+
+clean:
+	rm -rf $(BUILD)
