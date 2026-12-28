@@ -301,14 +301,14 @@ little_endian() { # NUMBER, as 8 bytes
 write_sectors() { # FILE DISK SECTOR, and read them back from the disk
     w_count=$(sectors_of "$1")
     dd if="$1" of="/dev/$2" bs=512 seek="$3" conv=notrunc,fsync 2>/dev/null
+    blockdev --flushbufs "/dev/$2" # what is read back comes from the disk
     read_sectors "$2" "$3" "$w_count" "$TMP/back"
     cmp -s -n "$(wc -c <"$1")" "$1" "$TMP/back" ||
         die "/dev/$2 does not keep what was written to sector $3"
 }
 
 read_sectors() { # DISK SECTOR COUNT FILE
-    dd if="/dev/$1" of="$4" bs=512 skip="$2" count="$3" iflag=direct \
-        2>/dev/null
+    dd if="/dev/$1" of="$4" bs=512 skip="$2" count="$3" 2>/dev/null
     [ "$(wc -c <"$4")" = $(($3 * 512)) ] || die "/dev/$1 cannot be read"
 }
 
@@ -557,7 +557,7 @@ uninstall_uefi() {
 # ---------------- commands ----------------
 
 do_install() {
-    need findmnt lsblk blkid od awk cmp dd
+    need findmnt lsblk blkid blockdev od awk cmp dd
     FILES=$(files_dir)
     find_boot
     [ -n "$MODE" ] || MODE=$(get mode)
