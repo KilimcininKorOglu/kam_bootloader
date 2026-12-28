@@ -8,6 +8,7 @@
 
 #include "kam/elf.h"
 #include "kam/config.h"
+#include "kam/console.h"
 #include "kam/iso.h"
 #include "kam/sha256.h"
 
@@ -218,7 +219,46 @@ static void test_iso_file(const char *path, int want_ok) {
     }
 }
 
+static char con_text[1024];
+static kam_usize con_len;
+
+static kam_status_t con_capture(struct kam_simple_text_out *self,
+                                const kam_char16 *s) {
+    (void)self;
+    while (*s && con_len + 1 < sizeof(con_text))
+        con_text[con_len++] = (char)*s++;
+    con_text[con_len] = 0;
+    return KAM_EFI_SUCCESS;
+}
+
+/* The UEFI console needs CR+LF, and no string length may overrun the
+ * conversion buffer (AddressSanitizer reports an overrun). */
+static void test_console(void) {
+    static kam_system_table_t st;
+    static kam_simple_text_out_t out;
+    char in[301];
+    char want[302];
+    kam_usize n;
+
+    out.output_string = con_capture;
+    st.con_out = &out;
+    for (n = 0; n + 1 < sizeof(in); n++) {
+        memset(in, 'x', n);
+        in[n] = '\n';
+        in[n + 1] = 0;
+        memset(want, 'x', n);
+        memcpy(want + n, "\r\n", 3);
+        con_len = 0;
+        kam_puts(&st, in);
+        CHECK(strcmp(con_text, want) == 0);
+    }
+    con_len = 0;
+    kam_puts(&st, "\na\n\nb");
+    CHECK(strcmp(con_text, "\r\na\r\n\r\nb") == 0);
+}
+
 int main(void) {
+    test_console();
     test_sha();
     test_elf();
     test_config();
