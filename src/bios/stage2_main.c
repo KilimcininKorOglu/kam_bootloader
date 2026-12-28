@@ -221,6 +221,7 @@ static void kam_load_config(void) {
     kam_config_parse(kam_ini, f.size, &kam_cfg);
     if (kam_cfg.pw_error)
         kam_halt("KAM: password setting is broken, halting\n");
+    kam_theme_finish(&kam_cfg.theme);
     kam_puts("KAM: config entries: ");
     kam_put_u64(kam_cfg.list.count);
     kam_puts(", values ignored: ");
@@ -327,13 +328,21 @@ static kam_u8 kam_last_second;
 
 static void kam_scr_clear(void *ctx) {
     (void)ctx;
+    kam_vga_attr = kam_theme_attr(&kam_cfg.theme, 0);
+    kam_cons_clear();
+}
+
+/* The colors of the theme are for the menu alone. */
+static void kam_scr_close(void) {
+    kam_vga_attr = KAM_VGA_NORMAL;
     kam_cons_clear();
 }
 
 static void kam_scr_print(void *ctx, kam_u32 row, const kam_char16 *line,
                           int selected) {
     (void)ctx;
-    kam_cons_row(row, line, selected);
+    kam_cons_row(row, line, selected,
+                 kam_theme_attr(&kam_cfg.theme, selected));
 }
 
 static kam_u32 kam_scr_key(void *ctx) {
@@ -368,7 +377,7 @@ static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice,
         kam_last_second = kam_seconds();
         sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout,
                            kam_state_default(&kam_cfg), notice, edit);
-        kam_cons_clear();
+        kam_scr_close();
     }
     return &kam_cfg.list.entries[sel];
 }
@@ -386,7 +395,7 @@ static const char *kam_edit_entry(kam_entry_t *e) {
     line[i] = 0;
     e->cmdline = line;
     start = kam_edit_run(&kam_scr, e->label, line, sizeof(line));
-    kam_cons_clear();
+    kam_scr_close();
     return start ? 0 : "";
 }
 

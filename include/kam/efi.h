@@ -450,10 +450,22 @@ typedef kam_status_t (*kam_gop_query_fn)(void *self, kam_u32 mode,
                                          kam_gop_info_t **info);
 typedef kam_status_t (*kam_gop_set_fn)(void *self, kam_u32 mode);
 
+typedef enum kam_gop_blt_op {
+    KAM_BLT_FILL = 0,
+    KAM_BLT_TO_SCREEN = 2
+} kam_gop_blt_op_t;
+
+/* pixels: 32 bits each, 0xRRGGBB. delta: bytes of a row, 0 = w pixels. */
+typedef kam_status_t (*kam_gop_blt_fn)(void *self, kam_u32 *pixels,
+                                       kam_gop_blt_op_t op, kam_usize from_x,
+                                       kam_usize from_y, kam_usize x,
+                                       kam_usize y, kam_usize w, kam_usize h,
+                                       kam_usize delta);
+
 typedef struct kam_gop {
     kam_gop_query_fn query;
     kam_gop_set_fn set_mode;
-    void *blt;
+    kam_gop_blt_fn blt;
     kam_gop_mode_t *mode;
 } kam_gop_t;
 

@@ -7,6 +7,7 @@
  *   default 1      # 1-based entry number, or "saved": the entry that was
  *                  # started last
  *   recovery single nomodeset  # options of the recovery entries
+ *   background #102040         # colors and logo, see theme.h
  *   password_salt <text>
  *   password_hash <64 hex>  # SHA-256(salt + password), gates booting
  *
@@ -47,6 +48,7 @@
 #include "types.h"
 #include "entries.h"
 #include "recovery.h"
+#include "theme.h"
 
 #define KAM_CONFIG_MAX 32768u /* bytes of KAM.INI */
 #define KAM_SALT_CHARS 64u
@@ -57,6 +59,7 @@ typedef struct kam_config {
     kam_usize def; /* item of the main menu, from 0 */
     int saved;     /* the last choice comes before def */
     char recovery[KAM_RECOVERY_CHARS];
+    kam_theme_t theme;
     int has_pw;
     int pw_error;
     kam_u8 pw_hash[32];

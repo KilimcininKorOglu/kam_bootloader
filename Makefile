@@ -46,6 +46,7 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-bios-linux test-bios-badlinux \
   test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
   test-bios-statedeny test-statedeny-x64 test-statedeny-aa64 \
+  test-theme-x64 test-theme-aa64 test-bios-theme \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
   test-bios-edit test-installed-x64 \
@@ -118,7 +119,8 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
                 config entries menu sha256 fsdriver fs blk part ext fat \
-                findbls bls version pe edit recovery state remember mem
+                findbls bls version pe edit recovery state remember mem \
+                theme bmp paint
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -471,10 +473,17 @@ $(BUILD)/unit_state: tests/unit_state.c $(wildcard src/core/*.c) $(KAM_HEADERS)
 	cc -I include tests/unit_state.c $(wildcard src/core/*.c) -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
-unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls $(BUILD)/unit_state
+$(BUILD)/unit_theme: tests/unit_theme.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	cc -I include tests/unit_theme.c $(wildcard src/core/*.c) -o $@ \
+	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+
+unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls $(BUILD)/unit_state \
+  $(BUILD)/unit_theme
 	./$(BUILD)/unittest
 	./$(BUILD)/unit_bls
 	./$(BUILD)/unit_state
+	./$(BUILD)/unit_theme
 	python3 tests/test_tools.py
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO \
@@ -733,7 +742,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
                entries menu sha256 fs blk part ext fat findbls bls version \
-               edit recovery state remember mem)
+               edit recovery state remember mem theme)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
@@ -970,6 +979,7 @@ include blstest.mk
 include edittest.mk
 include insttest.mk
 include statetest.mk
+include themetest.mk
 
 clean:
 	rm -rf $(BUILD)

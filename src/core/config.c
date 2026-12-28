@@ -124,6 +124,15 @@ static void kam_default_key(kam_config_t *cfg, kam_text_t val) {
         cfg->def = v - 1;
 }
 
+static void kam_look_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
+    if (kam_word_eq(key, "logo")) {
+        kam_set_path(&cfg->list, &cfg->theme.logo, val);
+        cfg->theme.used |= cfg->theme.logo != 0;
+    } else if (kam_theme_key(&cfg->theme, key, val) == KAM_THEME_BAD) {
+        cfg->list.skipped++;
+    }
+}
+
 static void kam_global_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
     kam_usize v = 0;
     if (kam_word_eq(key, "timeout")) {
@@ -136,6 +145,8 @@ static void kam_global_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
     } else if (kam_word_eq(key, "recovery")) {
         if (!kam_copy_text(cfg->recovery, KAM_RECOVERY_CHARS, val))
             cfg->list.skipped++;
+    } else {
+        kam_look_key(cfg, key, val);
     }
 }
 

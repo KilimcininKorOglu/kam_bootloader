@@ -12,8 +12,11 @@
 #define KAM_VGA_COLS 80u
 #define KAM_VGA_ROWS 25u
 
+#define KAM_VGA_NORMAL 0x07u /* light gray on black */
+
 static kam_u8 kam_vga_row;
 static kam_u8 kam_vga_col;
+static kam_u8 kam_vga_attr = KAM_VGA_NORMAL;
 
 static inline void kam_serial_init(void) {
     kam_cpu_outb(0x3FB, 0x80);
@@ -31,7 +34,7 @@ static inline void kam_serial_putc(char c) {
 static inline void kam_vga_clear(void) {
     kam_u32 i;
     for (i = 0; i < KAM_VGA_COLS * KAM_VGA_ROWS; i++)
-        KAM_VGA_BASE[i] = (kam_u16)0x0720;
+        KAM_VGA_BASE[i] = (kam_u16)(kam_vga_attr << 8 | ' ');
     kam_vga_row = 0;
     kam_vga_col = 0;
 }
@@ -47,7 +50,7 @@ static inline void kam_vga_newline(void) {
     for (i = 0; i < KAM_VGA_COLS * (KAM_VGA_ROWS - 1); i++)
         KAM_VGA_BASE[i] = KAM_VGA_BASE[i + KAM_VGA_COLS];
     for (; i < KAM_VGA_COLS * KAM_VGA_ROWS; i++)
-        KAM_VGA_BASE[i] = (kam_u16)0x0720;
+        KAM_VGA_BASE[i] = (kam_u16)(kam_vga_attr << 8 | ' ');
 }
 
 static inline void kam_vga_putc(char c) {
@@ -56,7 +59,7 @@ static inline void kam_vga_putc(char c) {
         return;
     }
     KAM_VGA_BASE[(kam_u32)kam_vga_row * KAM_VGA_COLS + kam_vga_col] =
-        (kam_u16)(0x0700u | (kam_u8)c);
+        (kam_u16)(kam_vga_attr << 8 | (kam_u8)c);
     if (++kam_vga_col >= KAM_VGA_COLS)
         kam_vga_newline();
 }
@@ -121,12 +124,13 @@ static inline void kam_cons_cursor(kam_u32 row, kam_u32 col) {
     kam_serial_putc('H');
 }
 
-/* Replace a whole row, in reverse colors when selected. The text page has
- * no Unicode: other characters become '?'. */
+/* Replace a whole row. color is that of the text page, the serial line shows
+ * a selected row in reverse. The text page has no Unicode: other characters
+ * become '?'. */
 static inline void kam_cons_row(kam_u32 row, const kam_u16 *line,
-                                int selected) {
+                                int selected, kam_u8 color) {
     volatile kam_u16 *cell = KAM_VGA_BASE + row * KAM_VGA_COLS;
-    kam_u16 attr = selected ? 0x7000u : 0x0700u;
+    kam_u16 attr = (kam_u16)(color << 8);
     kam_u32 i;
     kam_serial_puts("\x1b[");
     kam_serial_putc((char)('0' + (row + 1) / 10));

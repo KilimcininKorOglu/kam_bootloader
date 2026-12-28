@@ -778,6 +778,31 @@ static void kam_load_config(kam_ctx_t *c) {
     kam_log("\n");
 }
 
+/* A logo that cannot be used is no reason to stop: the menu works without
+ * it. */
+static const kam_bmp_t *kam_load_logo(kam_ctx_t *c) {
+    static kam_bmp_t logo;
+    kam_u8 *file = 0;
+    kam_usize size = 0;
+    kam_status_t s;
+    if (!kam_cfg.theme.logo)
+        return 0;
+    s = kam_read_file(c, kam_cfg.theme.logo, &file, &size);
+    if (!KAM_EFI_ERROR(s) && kam_bmp_open(&logo, file, size))
+        return &logo;
+    kam_log("KAM: the logo is no BMP picture with 24 or 32 bits\n");
+    if (!KAM_EFI_ERROR(s))
+        kam_free(c->bs, file);
+    return 0;
+}
+
+static void kam_load_theme(kam_ctx_t *c) {
+    if (!kam_cfg.theme.used)
+        return;
+    kam_theme_finish(&kam_cfg.theme);
+    kam_screen_theme(c->bs, &kam_cfg.theme, kam_load_logo(c));
+}
+
 /* The device of a config entry. An entry whose volume is missing stays in
  * the menu: starting it tells why it cannot start. */
 static void kam_place_entry(kam_ctx_t *c, kam_entry_t *e) {
@@ -929,6 +954,7 @@ static kam_status_t kam_run(kam_ctx_t *c) {
     kam_entry_t e;
     kam_win_probe(c->root);
     kam_load_config(c);
+    kam_load_theme(c);
     kam_fsdrv_install(c->bs);
     kam_merge_scan(c);
     kam_recovery_add(&kam_cfg.list, !kam_secure_boot(c->st));
