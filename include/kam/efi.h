@@ -123,6 +123,8 @@ typedef kam_status_t (*kam_handle_proto_fn)(kam_handle_t handle,
                                              const kam_guid_t *guid,
                                              void **iface);
 typedef kam_status_t (*kam_stall_fn)(kam_usize microseconds);
+typedef kam_status_t (*kam_watchdog_fn)(kam_usize seconds, kam_u64 code,
+                                        kam_usize size, kam_char16 *data);
 typedef kam_status_t (*kam_locate_proto_fn)(const kam_guid_t *guid,
                                              void *reg, void **iface);
 typedef kam_status_t (*kam_locate_handles_fn)(kam_u32 search,
@@ -248,7 +250,7 @@ struct kam_boot_services {
     kam_exit_bs_fn exit_bs; /* +232 */
     void *getnextcount;     /* +240 */
     kam_stall_fn stall;     /* +248 */
-    void *setwatchdog;      /* +256 */
+    kam_watchdog_fn set_watchdog; /* +256 */
     void *connect;          /* +264 */
     void *disconnect;       /* +272 */
     void *openproto;        /* +280 */

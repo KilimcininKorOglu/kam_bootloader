@@ -44,7 +44,8 @@ typedef struct kam_ctx {
     kam_system_table_t *st;
     kam_boot_services_t *bs;
     kam_handle_t our_dev;
-    kam_file_proto_t *root; /* our own volume, then the selected one */
+    kam_file_proto_t *own_root; /* KAM.INI and BOOT.LOG live here */
+    kam_file_proto_t *root;     /* our own volume, then the selected one */
 } kam_ctx_t;
 
 static const kam_char16 KAM_INI_PATH[] = {
@@ -391,7 +392,7 @@ static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_char16 *path) {
     }
     f->close(f);
     kam_log("KAM: iso probe returned\n");
-    kam_log_flush(c->bs, c->root);
+    kam_log_flush(c->own_root);
     return s;
 }
 
@@ -522,7 +523,7 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
 
     kam_log("KAM: exiting boot services.\n");
     kam_log_no_conout();
-    kam_log_flush(c->bs, c->root);
+    kam_log_flush(c->own_root);
     s = kam_exit_boot(c, &m);
 
     /* Firmware console is dead from here on. Direct serial only. */
@@ -606,7 +607,7 @@ static kam_status_t kam_chainload(kam_ctx_t *c, const kam_entry_t *e) {
         kam_free(c->bs, path);
     }
     kam_log("KAM: chainload returned\n");
-    kam_log_flush(c->bs, c->root);
+    kam_log_flush(c->own_root);
     return s;
 }
 
@@ -665,7 +666,7 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
     if (KAM_EFI_ERROR(s))
         return s;
     kam_log("KAM: jumping to bzImage.\n");
-    kam_log_flush(c->bs, c->root);
+    kam_log_flush(c->own_root);
     bz = kam_bz_boot(c->bs, j.img, j.isize, j.ird, j.rsize,
                      e->cmdline[0] ? e->cmdline : "kam-test", &kam_map,
                      j.img_addr, j.ird_addr, j.params_addr);
@@ -817,7 +818,8 @@ static kam_status_t kam_open_self(kam_ctx_t *c) {
     if (KAM_EFI_ERROR(s) || !li)
         return KAM_EFI_NOT_FOUND;
     c->our_dev = li->dev_handle;
-    s = kam_fs_open_volume(c->bs, c->our_dev, &c->root);
+    s = kam_fs_open_volume(c->bs, c->our_dev, &c->own_root);
+    c->root = c->own_root;
     return KAM_EFI_ERROR(s) || !c->root ? KAM_EFI_NOT_FOUND : KAM_EFI_SUCCESS;
 }
 
@@ -833,7 +835,12 @@ kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
     c.bs = st->boot;
     c.our_dev = 0;
     c.root = 0;
+    c.own_root = 0;
     kam_log_init(st);
+    /* The firmware resets the machine five minutes after it starts a
+     * loader. A password prompt may wait longer. */
+    if (c.bs->set_watchdog)
+        c.bs->set_watchdog(0, 0, 0, 0);
 
     /* No screen clear: ClearScreen is optional on some firmware. */
     kam_log("KAM " KAM_ARCH_NAME "\n");

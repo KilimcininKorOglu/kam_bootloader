@@ -30,8 +30,9 @@ void kam_log_conout(const char *s) {
 static const kam_char16 KAM_LOG_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'B', 'O', 'O', 'T', '.', 'L', 'O', 'G', 0};
 
+#define KAM_EFI_FILE_MODE_RW (1u | 2u)
 #define KAM_EFI_FILE_MODE_RW_CREATE \
-    (1u | 2u | ((kam_u64)1u << 63))
+    (KAM_EFI_FILE_MODE_RW | ((kam_u64)1u << 63))
 
 void kam_log(const char *s) {
     const char *p = s;
@@ -73,36 +74,27 @@ void kam_log_hex(kam_u64 v) {
     }
 }
 
-int kam_log_flush(struct kam_boot_services *bs, struct kam_file_proto *root) {
+/* Write the whole buffer to a fresh file. Close flushes it. */
+static kam_status_t kam_log_write(kam_file_proto_t *root) {
     kam_file_proto_t *f = 0;
-    kam_usize left;
-    kam_status_t s;
-    (void)bs;
+    kam_usize size = kam_log_len;
+    kam_status_t s, closed;
 
-    if (!root || !root->open)
-        return 0;
-    /* Delete any previous log so a shorter boot leaves no tail. */
+    /* Delete any previous log so a shorter boot leaves no tail. The
+     * handle needs write access; Delete closes it in every case. */
     if (!KAM_EFI_ERROR(root->open(root, &f, KAM_LOG_PATH,
-                                  KAM_EFI_FILE_MODE_READ, 0)) &&
-        f && f->del)
+                                  KAM_EFI_FILE_MODE_RW, 0)))
         f->del(f);
-    f = 0;
     s = root->open(root, &f, KAM_LOG_PATH, KAM_EFI_FILE_MODE_RW_CREATE, 0);
-    if (KAM_EFI_ERROR(s) || !f || !f->write)
-        return 0;
-    left = kam_log_len;
-    {
-        kam_u8 *p = kam_log_buf;
-        while (left > 0) {
-            kam_usize chunk = left;
-            s = f->write(f, &chunk, p);
-            if (KAM_EFI_ERROR(s) || chunk == 0)
-                return 0;
-            p += chunk;
-            left -= chunk;
-        }
-    }
-    if (f->close)
-        f->close(f);
-    return 1;
+    if (KAM_EFI_ERROR(s))
+        return s;
+    s = f->write(f, &size, kam_log_buf);
+    closed = f->close(f);
+    return KAM_EFI_ERROR(s) ? s : closed;
+}
+
+void kam_log_flush(struct kam_file_proto *root) {
+    kam_status_t s = kam_log_write(root);
+    if (KAM_EFI_ERROR(s)) /* read-only media, for example a CD */
+        kam_log_conout("KAM: BOOT.LOG not written\n");
 }

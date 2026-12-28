@@ -12,7 +12,6 @@
 #define KAM_LOG_SIZE 8192u
 
 struct kam_system_table;
-struct kam_boot_services;
 struct kam_file_proto;
 
 void kam_log_init(struct kam_system_table *st);
@@ -22,7 +21,8 @@ void kam_log_conout(const char *s);
 void kam_log_u64(kam_u64 v);
 void kam_log_hex(kam_u64 v);
 
-/* Write the buffer to KAM/BOOT.LOG on the given volume root. */
-int kam_log_flush(struct kam_boot_services *bs, struct kam_file_proto *root);
+/* Write the buffer to KAM/BOOT.LOG on the given volume root. A failure
+ * goes to the console only: a boot must not depend on its log. */
+void kam_log_flush(struct kam_file_proto *root);
 
 #endif
