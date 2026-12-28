@@ -11,6 +11,7 @@
 #define KAM_PAINT_MARGIN 4u /* columns, both sides together */
 #define KAM_PAINT_MIN_ROWS 10u
 #define KAM_LOGO_GAP 19u /* below the logo */
+#define KAM_CURSOR_PIXELS (2u * KAM_CELL_W)
 #define KAM_BAR_PAD 8u   /* the selected row starts before its text */
 #define KAM_SIDE_MAX 16384u
 
@@ -112,9 +113,24 @@ static int kam_measure_screen(const kam_gop_t *gop) {
            info->h >= KAM_PAINT_MIN_ROWS * KAM_CELL_H;
 }
 
-static int kam_find_screen(kam_boot_services_t *bs) {
-    void *gop = 0, *font = 0;
-    if (KAM_EFI_ERROR(bs->locateproto(&KAM_GUID_GOP, 0, &gop)) || !gop ||
+/* The console of the firmware has a screen that stands for all monitors.
+ * The first screen of the machine is one of them. */
+static void *kam_find_gop(kam_system_table_t *st) {
+    void *gop = 0;
+    if (!KAM_EFI_ERROR(st->boot->handle_proto(st->console_out_handle,
+                                              &KAM_GUID_GOP, &gop)) &&
+        gop && kam_measure_screen((kam_gop_t *)gop))
+        return gop;
+    gop = 0;
+    if (KAM_EFI_ERROR(st->boot->locateproto(&KAM_GUID_GOP, 0, &gop)))
+        return 0;
+    return gop;
+}
+
+static int kam_find_screen(kam_system_table_t *st) {
+    void *gop = kam_find_gop(st), *font = 0;
+    kam_boot_services_t *bs = st->boot;
+    if (!gop ||
         KAM_EFI_ERROR(bs->locateproto(&KAM_GUID_HII_FONT, 0, &font)) || !font)
         return 0;
     kam_paint.gop = (kam_gop_t *)gop;
@@ -122,12 +138,12 @@ static int kam_find_screen(kam_boot_services_t *bs) {
     return kam_measure_screen(kam_paint.gop);
 }
 
-int kam_paint_init(kam_boot_services_t *bs, const kam_theme_t *theme,
+int kam_paint_init(kam_system_table_t *st, const kam_theme_t *theme,
                    const kam_bmp_t *logo) {
     void *pixels = 0;
     kam_paint.theme = theme;
-    if (!kam_find_screen(bs) ||
-        KAM_EFI_ERROR(bs->alloc_pool(
+    if (!kam_find_screen(st) ||
+        KAM_EFI_ERROR(st->boot->alloc_pool(
             KAM_EFI_BOOT_DATA,
             (kam_usize)kam_paint.image.w * kam_paint.image.h * 4, &pixels)))
         return 0;
@@ -197,30 +213,42 @@ void kam_paint_cursor(kam_u32 row, kam_u32 col, int on) {
     kam_paint.changed = 1;
 }
 
-static void kam_fill_screen(kam_u32 color, kam_u32 x, kam_u32 y, kam_u32 w,
-                            kam_u32 h) {
-    kam_paint.gop->blt(kam_paint.gop, &color, KAM_BLT_FILL, 0, 0, x, y, w, h,
-                       0);
+/* The line under the character at the cursor: put it into the picture, or
+ * take it out again. */
+static void kam_swap_cursor(kam_u32 *saved) {
+    kam_u32 left = kam_paint.x + kam_paint.cursor_col * KAM_CELL_W;
+    kam_u32 top = kam_paint.y + (kam_paint.cursor_row + 1) * KAM_CELL_H - 3;
+    kam_u32 i;
+    if (!kam_paint.cursor_on)
+        return;
+    for (i = 0; i < KAM_CURSOR_PIXELS; i++) {
+        kam_u32 *p = kam_paint.image.pixels +
+                     (kam_usize)(top + i / KAM_CELL_W) * kam_paint.image.w +
+                     left + i % KAM_CELL_W;
+        kam_u32 old = *p;
+        *p = saved[i];
+        saved[i] = old;
+    }
 }
 
 void kam_paint_show(void) {
+    kam_u32 cursor[KAM_CURSOR_PIXELS];
+    kam_u32 i;
     if (!kam_paint.changed)
         return;
     kam_paint.changed = 0;
+    for (i = 0; i < KAM_CURSOR_PIXELS; i++)
+        cursor[i] = kam_paint.theme->color[KAM_COLOR_TEXT];
+    kam_swap_cursor(cursor);
     kam_paint.gop->blt(kam_paint.gop, kam_paint.image.pixels,
                        KAM_BLT_TO_SCREEN, 0, 0, 0, 0, kam_paint.image.w,
                        kam_paint.image.h, 0);
-    /* A line under the character. The picture itself has no cursor, so there
-     * is no old one to take away when it moves. */
-    if (kam_paint.cursor_on)
-        kam_fill_screen(kam_paint.theme->color[KAM_COLOR_TEXT],
-                        kam_paint.x + kam_paint.cursor_col * KAM_CELL_W,
-                        kam_paint.y + (kam_paint.cursor_row + 1) * KAM_CELL_H -
-                            3,
-                        KAM_CELL_W, 2);
+    kam_swap_cursor(cursor);
 }
 
 void kam_paint_end(void) {
+    kam_u32 black = 0;
     kam_paint.changed = 0;
-    kam_fill_screen(0, 0, 0, kam_paint.image.w, kam_paint.image.h);
+    kam_paint.gop->blt(kam_paint.gop, &black, KAM_BLT_FILL, 0, 0, 0, 0,
+                       kam_paint.image.w, kam_paint.image.h, 0);
 }

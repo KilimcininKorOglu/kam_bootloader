@@ -378,7 +378,8 @@ static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice,
         kam_last_second = kam_seconds();
         sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout,
                            kam_state_default(&kam_cfg), notice, edit);
-        kam_scr_close();
+        if (!*edit || kam_cfg.has_pw) /* else the editor comes at once */
+            kam_scr_close();
     }
     return &kam_cfg.list.entries[sel];
 }
@@ -396,7 +397,8 @@ static const char *kam_edit_entry(kam_entry_t *e) {
     line[i] = 0;
     e->cmdline = line;
     start = kam_edit_run(&kam_scr, e->label, line, sizeof(line));
-    kam_scr_close();
+    if (start) /* else the menu comes back */
+        kam_scr_close();
     return start ? 0 : "";
 }
 

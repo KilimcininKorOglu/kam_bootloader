@@ -2,9 +2,9 @@
 #define KAM_PAINT_H
 
 /* The menu with the exact colors and the logo of a theme, on the graphics
- * screen. The text comes from the font of the firmware (EFI_HII_FONT). The
- * text console gets every row too, for a serial line, and the picture goes
- * over what it drew. */
+ * screen. The text comes from the font of the firmware (EFI_HII_FONT). Only
+ * finished pictures reach the screen, so nothing else may draw there while
+ * the menu is open. */
 
 #include "efi.h"
 #include "bmp.h"
@@ -13,7 +13,7 @@
 
 /* Prepare the picture. logo may be 0. Returns 0 when the machine has no
  * graphics screen or no font: the text console is all there is then. */
-int kam_paint_init(kam_boot_services_t *bs, const kam_theme_t *theme,
+int kam_paint_init(kam_system_table_t *st, const kam_theme_t *theme,
                    const kam_bmp_t *logo);
 
 /* Limit the size of the menu to what the picture has room for. */

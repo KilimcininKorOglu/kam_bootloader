@@ -82,6 +82,12 @@ static int kam_has_input(const kam_system_table_t *st) {
     return st->con_in && st->con_in->read_key && st->boot->stall;
 }
 
+/* The editor follows at once. The screen stays as it is until then: an empty
+ * one in between would flicker. */
+static int kam_edit_next(int edit) {
+    return edit && !kam_cfg.has_pw;
+}
+
 /* Returns the chosen entry, or the default one when nobody can choose. */
 static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
                           const char *notice, int *edit) {
@@ -94,11 +100,9 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
         kam_log("KAM: no console for a menu, booting default.\n");
     } else {
         sel = kam_menu_run(&scr, &kam_cfg.list, timeout, sel, notice, edit);
-        kam_screen_close(&scr);
+        if (!kam_edit_next(*edit))
+            kam_screen_close(&scr);
     }
-    kam_log("KAM: selected ");
-    kam_log(kam_cfg.list.entries[sel].label);
-    kam_log("\n");
     return sel;
 }
 
@@ -800,7 +804,7 @@ static void kam_load_theme(kam_ctx_t *c) {
     if (!kam_cfg.theme.used)
         return;
     kam_theme_finish(&kam_cfg.theme);
-    kam_screen_theme(c->bs, &kam_cfg.theme, kam_load_logo(c));
+    kam_screen_theme(c->st, &kam_cfg.theme, kam_load_logo(c));
 }
 
 /* The device of a config entry. An entry whose volume is missing stays in
@@ -901,7 +905,8 @@ static const char *kam_edit_entry(kam_ctx_t *c, kam_entry_t *e) {
     if (!kam_screen_open(c->st, &scr))
         return "";
     start = kam_edit_run(&scr, e->label, line, sizeof(line));
-    kam_screen_close(&scr);
+    if (start) /* else the menu comes back */
+        kam_screen_close(&scr);
     e->cmdline = line;
     return start ? 0 : "";
 }
@@ -930,8 +935,12 @@ static void kam_choose(kam_ctx_t *c, kam_entry_t *e) {
         *e = kam_cfg.list.entries[kam_menu(c->st, timeout, notice, &edit)];
         kam_password_gate(c->st);
         notice = kam_prepare_entry(c, e, edit);
-        if (!notice)
+        if (!notice) {
+            kam_log("KAM: selected ");
+            kam_log(e->label);
+            kam_log("\n");
             return;
+        }
         timeout = KAM_MENU_FOREVER;
     }
 }

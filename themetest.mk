@@ -36,6 +36,8 @@ theme_shot = python3 tests/shot_menu.py $(BUILD)/test_$(2)_$(1).log \
 
 THEME_WAIT_x64 := 15
 THEME_WAIT_aa64 := 45
+# The virt machine has no keyboard of its own.
+THEME_KEYS_aa64 := -device qemu-xhci -device usb-kbd
 
 # A file that is no picture: the menu comes with its colors all the same.
 test-theme-x64 test-theme-aa64: test-theme-%: uefi-% \
@@ -43,6 +45,10 @@ test-theme-x64 test-theme-aa64: test-theme-%: uefi-% \
 	$(call theme_esp,$*,theme,$(BUILD)/logo.bmp)
 	$(call theme_shot,$*,theme,$(THEME_COLORS) 30c020 200x60)
 	grep -a -q "1) First" $(BUILD)/test_theme_$*.log
+	python3 tests/flicker.py $(BUILD)/test_flicker_$*.log $(THEME_WAIT_$*) \
+	  400 $(THEME_COLORS) 30c020 -- $(BLS_QEMU_$*) $(THEME_KEYS_$*) \
+	  -drive format=raw,file=$(BUILD)/esp_theme_$*.img -display none \
+	  -serial stdio -monitor none -net none
 	$(call theme_esp,$*,themebad,$(BUILD)/testcfg-theme.ini)
 	$(call theme_shot,$*,themebad,$(THEME_COLORS))
 	grep -a -q "the logo is no BMP" $(BUILD)/test_themebad_$*.log
