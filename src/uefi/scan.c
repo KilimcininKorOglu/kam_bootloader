@@ -8,20 +8,22 @@
 #include "kam/fsdriver.h"
 #include "kam/menu.h"
 
-#define KAM_INFO_ATTR_OFF 72u
-#define KAM_INFO_NAME_OFF 80u
-#define KAM_INFO_NAME_MAX 256u /* longest FAT name + terminator */
-#define KAM_ATTR_DIR 0x10u
 #define KAM_SCAN_PASSES 3
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define KAM_BLS_ARCH "aa64"
+#else
+#define KAM_BLS_ARCH "x64"
+#endif
 
 /* One EFI_FILE_INFO per directory level: a level keeps its buffer while
  * the levels below it are walked. */
-static kam_u64 kam_scan_info[KAM_SCAN_DEPTH]
-                            [(KAM_INFO_NAME_OFF + KAM_INFO_NAME_MAX * 2) / 8];
+static kam_u64 kam_scan_info[KAM_SCAN_DEPTH][KAM_INFO_BYTES / 8];
 
 typedef struct kam_scan_job {
     kam_list_t *list;
     const kam_u8 *own_path;
+    kam_handle_t own_dev;
     kam_handle_t dev;
     kam_u32 vol;
     int own;  /* the volume we were loaded from */
@@ -191,44 +193,85 @@ static void kam_walk(kam_scan_job_t *j, kam_file_proto_t *dir,
     }
 }
 
-static void kam_scan_vol(kam_boot_services_t *bs, kam_scan_job_t *j) {
+static void kam_scan_files(kam_boot_services_t *bs, kam_scan_job_t *j,
+                           kam_file_proto_t *root) {
     static const kam_char16 empty[1] = {0};
-    kam_file_proto_t *root = 0;
-    if (KAM_EFI_ERROR(kam_fs_open_volume(bs, j->dev, &root)) || !root)
-        return;
     j->system = kam_fsdrv_owns(bs, j->dev);
     for (j->pass = 0; j->pass < KAM_SCAN_PASSES; j->pass++) {
         if (KAM_EFI_ERROR(root->setpos(root, 0)))
             break;
         kam_walk(j, root, empty, 0);
     }
+}
+
+static int kam_same_disk(kam_boot_services_t *bs, kam_handle_t a,
+                         kam_handle_t b) {
+    void *pa = 0, *pb = 0;
+    return !KAM_EFI_ERROR(bs->handle_proto(a, &KAM_GUID_DEVPATH, &pa)) &&
+           !KAM_EFI_ERROR(bs->handle_proto(b, &KAM_GUID_DEVPATH, &pb)) &&
+           kam_devpath_same_disk((const kam_u8 *)pa, (const kam_u8 *)pb);
+}
+
+static void kam_scan_bls(kam_boot_services_t *bs, kam_scan_job_t *j,
+                         kam_file_proto_t *root) {
+    kam_bls_src_t src = {0};
+    src.list = j->list;
+    src.arch = KAM_BLS_ARCH;
+    src.efi = 1;
+    src.foreign = !j->own && !kam_same_disk(bs, j->own_dev, j->dev);
+    src.dev = j->dev;
+    src.volume = "";
+    src.vol = j->vol;
+    kam_bls_volume(root, &src);
+}
+
+typedef void (*kam_scan_fn)(kam_boot_services_t *bs, kam_scan_job_t *j,
+                            kam_file_proto_t *root);
+
+static void kam_scan_vol(kam_boot_services_t *bs, kam_scan_job_t *j,
+                         kam_scan_fn fn) {
+    kam_file_proto_t *root = 0;
+    if (KAM_EFI_ERROR(kam_fs_open_volume(bs, j->dev, &root)) || !root)
+        return;
+    fn(bs, j, root);
     root->close(root);
     j->vol++;
+}
+
+/* Our own volume first so entry numbers stay stable. */
+static void kam_scan_vols(kam_boot_services_t *bs, kam_scan_job_t *j,
+                          const kam_handle_t *handles, kam_usize n,
+                          kam_scan_fn fn) {
+    kam_usize i;
+    j->vol = 0;
+    j->dev = j->own_dev;
+    j->own = 1;
+    kam_scan_vol(bs, j, fn);
+    j->own = 0;
+    for (i = 0; i < n; i++) {
+        j->dev = handles[i];
+        if (j->dev != j->own_dev)
+            kam_scan_vol(bs, j, fn);
+    }
 }
 
 void kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
                   const kam_u8 *own_path, kam_list_t *list) {
     kam_scan_job_t j;
     kam_handle_t *handles = 0;
-    kam_usize n = 0;
-    kam_usize i;
+    kam_usize n = 0, first = list->count;
 
     j.list = list;
     j.own_path = own_path;
-    j.vol = 0;
-    /* Our own volume first so entry numbers stay stable. */
-    j.dev = own_dev;
-    j.own = 1;
-    kam_scan_vol(bs, &j);
+    j.own_dev = own_dev;
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL,
                                           &KAM_GUID_SIMPLE_FS, 0, &n,
                                           &handles)))
-        return;
-    j.own = 0;
-    for (i = 0; i < n; i++) {
-        j.dev = handles[i];
-        if (j.dev != own_dev)
-            kam_scan_vol(bs, &j);
-    }
-    bs->free_pool(handles);
+        n = 0;
+    kam_scan_vols(bs, &j, handles, n, kam_scan_bls);
+    kam_bls_sort(list, first);
+    kam_scan_vols(bs, &j, handles, n, kam_scan_files);
+    kam_bls_foreign_last(list, first);
+    if (n > 0)
+        bs->free_pool(handles);
 }

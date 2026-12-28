@@ -1,14 +1,26 @@
 #ifndef KAM_SCAN_H
 #define KAM_SCAN_H
 
-/* Volume scan: add bootable files to the entry list.
- * Per volume: KERNEL.ELF first, then every other *.EFI for chainloading,
- * then *.ISO probes. */
+/* Volume scan: add bootable files to the entry list. First the entries that
+ * Linux systems write (bls.h) of all volumes, those on our own disk before
+ * the others. Then per volume: KERNEL.ELF, every other *.EFI for
+ * chainloading and *.ISO probes. */
 
 #include "efi.h"
 #include "entries.h"
+#include "bls.h"
 
 #define KAM_SCAN_DEPTH 4
+
+/* EFI_FILE_INFO */
+#define KAM_INFO_ATTR_OFF 72u
+#define KAM_INFO_NAME_OFF 80u
+#define KAM_INFO_NAME_MAX 256u /* longest FAT name + terminator */
+#define KAM_INFO_BYTES (KAM_INFO_NAME_OFF + KAM_INFO_NAME_MAX * 2)
+#define KAM_ATTR_DIR 0x10u
+
+/* Add the Linux entries of one volume. */
+void kam_bls_volume(kam_file_proto_t *root, kam_bls_src_t *src);
 
 /* Open the volume behind a device handle. */
 kam_status_t kam_fs_open_volume(kam_boot_services_t *bs, kam_handle_t dev,

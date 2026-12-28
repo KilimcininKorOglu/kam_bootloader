@@ -32,6 +32,10 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   diğer diskler, veri bölümleri; birime ve yola göre tekilleştirme).
 - FAT'ın yanında ext2, ext3 ve ext4 bölümlerindeki dosyalar, sembolik
   bağlantılar dahil, UEFI ve BIOS'ta okunur.
+- Yeni çekirdekler `KAM.INI` değişmeden menüye gelir: Linux sistemlerinin
+  yazdığı açılış girdileri (Boot Loader Specification) ve UEFI'de tek
+  dosyalık çekirdekler (UKI) kendiliğinden listelenir, en yeni sürüm
+  önce gelir.
 - UEFI ve BIOS'ta aynı menü: ok tuşları, kaydırma, alt menüler, en fazla
   128 girdi ve 4095 karaktere kadar komut satırı.
 - Bellek içi açılış günlüğü ConOut'a yansıtılır ve `KAM/BOOT.LOG`
@@ -150,6 +154,7 @@ piksellerini doğrular.
 | `test-fs`                                           | Host testi: `mke2fs` ile üretilen her türden ext2/3/4 imajı dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir            |
 | `test-ext-x64`, `test-ext-aa64`                     | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                             |
 | `test-bios-ext`, `test-bios-extpwd`                 | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                          |
+| `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                         |
 | `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 Üç hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
@@ -224,6 +229,27 @@ path \KAM\VMLINUZ.OLD
   ext2, ext3 ve ext4'te dosya adlarında büyük/küçük harf ayrımı vardır.
 - KAM, UEFI'de ext bölümlerinin kök dizinindeki ve `/boot` dizinindeki
   `KERNEL.ELF`, `.EFI` ve `.ISO` dosyalarını da listeler.
+
+### Linux sistemlerinin girdileri
+
+KAM her açılışta, bütün FAT ve ext bölümlerinden şu dosyaları okur:
+
+- `/loader/entries/*.conf`; bu dizin yoksa `/boot/loader/entries/*.conf`.
+  Örneğin Fedora her çekirdek için böyle bir dosya yazar.
+- `/EFI/Linux/*.efi` (veya `/boot/EFI/Linux/*.efi`): çekirdek, initrd ve
+  komut satırı tek dosyadadır. Yalnızca UEFI'de çalışır.
+
+Bu girdiler `KAM.INI` girdilerinden sonra gelir. `KAM.INI` yoksa ilki
+varsayılan girdidir. KAM'ın başladığı disk dışındaki disklerin bu tür
+girdileri menünün sonunda durur, bu yüzden takılan bir USB bellek
+varsayılan girdiyi değiştirmez. BIOS yalnızca açılış diskini okur.
+
+- KAM başlatamayacağı girdiyi listelemez: başka bir mimari, `devicetree`,
+  `profile`, ağ adresi veya BIOS'ta bir `.efi` dosyası.
+- Dosya adındaki açılış sayacı tükenmiş girdi listenin sonuna gider. KAM
+  sayacı değiştirmez.
+- Girdide tek başına duran `$kernelopts` gibi bir sözcük değerini
+  `grub2/grubenv` dosyasından alır. Sözcük içindeki `$` olduğu gibi kalır.
 
 Parola satırlarını şununla üretin:
 

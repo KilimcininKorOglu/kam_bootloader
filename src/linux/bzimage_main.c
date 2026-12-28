@@ -6,7 +6,10 @@
 
 #define KAM_TEST_CMDLINE "kam-test console=ttyS0"
 #define KAM_TEST_LAST " kam-last" /* ends a longer command line */
-#define KAM_TEST_INITRD"KAM-INITRD-DATA"
+/* One file, or two with the second on a multiple of 4 bytes. */
+#define KAM_TEST_INITRD "KAM-INITRD-DATA\0KAM-SECOND"
+#define KAM_TEST_ONE 15u
+#define KAM_TEST_TWO (sizeof(KAM_TEST_INITRD) - 1)
 #define KAM_MIN_FREE (64u << 20)
 
 static kam_u64 kam_get(const kam_u8 *p, int bytes) {
@@ -43,7 +46,9 @@ static int kam_cmdline_ok(const kam_u8 *s) {
 static int kam_initrd_ok(const kam_u8 *zp) {
     kam_u64 at = kam_get(zp + 0x218, 4) | kam_get(zp + 0x0C0, 4) << 32;
     kam_u64 size = kam_get(zp + 0x21C, 4) | kam_get(zp + 0x0C4, 4) << 32;
-    return size == sizeof(KAM_TEST_INITRD) - 1 &&
+    if (size == KAM_TEST_TWO)
+        kam_raw_puts("KAM-LINUX two initrd files\n");
+    return (size == KAM_TEST_ONE || size == KAM_TEST_TWO) &&
            kam_same((const kam_u8 *)at, KAM_TEST_INITRD, size);
 }
 

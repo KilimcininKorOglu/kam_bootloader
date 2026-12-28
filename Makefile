@@ -44,6 +44,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-bios-cfgvol test-bios-gpt test-bios-core test-bios-highram \
   test-bios-linux test-bios-badlinux \
+  test-bls-x64 test-bls-aa64 test-bios-bls \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -112,7 +113,8 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	$(CC_AA64) $(CFLAGS) $< -o $@
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
-                config entries menu sha256 fsdriver fs blk part ext fat
+                config entries menu sha256 fsdriver fs blk part ext fat \
+                findbls bls version pe
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -455,8 +457,14 @@ $(BUILD)/unittest: $(UNIT_SRCS) include/kam/*.h
 	cc -I include $(UNIT_SRCS) -o $@ \
 	  -g -fsanitize=address -fno-sanitize-recover=all -Wall -Wextra
 
-unittest: testiso esp $(BUILD)/unittest
+$(BUILD)/unit_bls: tests/unit_bls.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	cc -I include tests/unit_bls.c $(wildcard src/core/*.c) -o $@ \
+	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+
+unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls
 	./$(BUILD)/unittest
+	./$(BUILD)/unit_bls
 	python3 tests/test_tools.py
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO \
@@ -714,7 +722,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
-               entries menu sha256 fs blk part ext fat)
+               entries menu sha256 fs blk part ext fat findbls bls version)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
@@ -947,6 +955,7 @@ test-bios-32bit: bios-img
 
 include secboot.mk
 include fstest.mk
+include blstest.mk
 
 clean:
 	rm -rf $(BUILD)

@@ -8,7 +8,10 @@
 
 static const char KAM_WANT_CMDLINE[] = "kam-test console=ttyS0";
 static const char KAM_WANT_LAST[] = " kam-last";
-static const char KAM_WANT_INITRD[] = "KAM-INITRD-DATA";
+/* One file, or two with the second on a multiple of 4 bytes. */
+static const char KAM_WANT_INITRD[] = "KAM-INITRD-DATA\0KAM-SECOND";
+#define KAM_WANT_ONE 15u
+#define KAM_WANT_TWO (sizeof(KAM_WANT_INITRD) - 1)
 
 static const kam_initrd_path_t kam_path = KAM_INITRD_PATH_INIT;
 
@@ -39,7 +42,8 @@ static int kam_cmdline_ok(const kam_loaded_image_t *li) {
                     sizeof(KAM_WANT_LAST));
 }
 
-static int kam_initrd_ok(kam_boot_services_t *bs) {
+/* Returns the size of the right initrd, 0 = it is wrong. */
+static kam_usize kam_initrd_ok(kam_boot_services_t *bs) {
     static char buf[64];
     const void *path = &kam_path;
     kam_load_file2_t *lf = 0;
@@ -52,7 +56,7 @@ static int kam_initrd_ok(kam_boot_services_t *bs) {
             bs->handle_proto(handle, &KAM_GUID_LOAD_FILE2, (void **)&lf)))
         return 0;
     if (lf->load_file(lf, path, 0, &size, 0) != KAM_EFI_BUFFER_TOO_SMALL ||
-        size != sizeof(KAM_WANT_INITRD) - 1)
+        (size != KAM_WANT_ONE && size != KAM_WANT_TWO))
         return 0;
     if (KAM_EFI_ERROR(lf->load_file(lf, path, 0, &size, buf)))
         return 0;
@@ -60,12 +64,13 @@ static int kam_initrd_ok(kam_boot_services_t *bs) {
         if (buf[i] != KAM_WANT_INITRD[i])
             return 0;
     }
-    return 1;
+    return size;
 }
 
 kam_status_t vmlinuz_main(kam_handle_t image, kam_system_table_t *st) {
     kam_loaded_image_t *li = 0;
-    int cmdline, initrd;
+    kam_usize initrd;
+    int cmdline;
     if (KAM_EFI_ERROR(st->boot->handle_proto(image, &KAM_GUID_LOADED_IMAGE,
                                              (void **)&li)))
         return KAM_EFI_UNSUPPORTED;
@@ -75,6 +80,8 @@ kam_status_t vmlinuz_main(kam_handle_t image, kam_system_table_t *st) {
         kam_puts(st, "KAM-LINUX bad command line\n");
     if (!initrd)
         kam_puts(st, "KAM-LINUX bad initrd\n");
+    if (initrd == KAM_WANT_TWO)
+        kam_puts(st, "KAM-LINUX two initrd files\n");
     if (cmdline && initrd)
         kam_puts(st, "KAM-LINUX-OK\n");
     return KAM_EFI_SUCCESS;

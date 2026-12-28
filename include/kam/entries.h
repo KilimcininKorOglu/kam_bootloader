@@ -14,6 +14,7 @@
 #define KAM_LABEL_CHARS 128u
 #define KAM_CMDLINE_CHARS 4096u
 #define KAM_VOLUME_CHARS 64u
+#define KAM_INITRD_MAX 8u       /* files of one entry */
 
 typedef enum kam_entry_kind {
     KAM_ENTRY_ELF,
@@ -27,9 +28,15 @@ typedef struct kam_entry {
     kam_entry_kind_t kind;
     const kam_char16 *path; /* no pointer is 0: a missing text is "" */
     const char *label;      /* UTF-8 */
-    const kam_char16 *initrd;
+    const kam_char16 *initrd; /* paths, one after another: kam_path_next */
     const char *cmdline;
     const char *volume; /* UUID or label, "" = the volume of KAM.INI */
+    /* Of the entries that Linux systems write, see bls.h. */
+    const char *name; /* tells the entry apart from the others */
+    const char *sort_key;
+    const char *machine;
+    const char *version;
+    kam_u32 rank; /* a lower one comes first */
     kam_handle_t dev; /* volume device handle, 0 = no such volume */
     kam_u32 vol;      /* volume tag for display (0 = ours first) */
     kam_u32 menu;     /* the menu that shows the entry, 0 = main */
@@ -61,5 +68,14 @@ const char *kam_list_text(kam_list_t *l, const kam_u8 *s, kam_usize n);
  * added. */
 const kam_char16 *kam_list_path(kam_list_t *l, const kam_char16 *s,
                                 kam_usize n);
+
+/* A list of paths: n units, each path with its terminator. */
+const kam_char16 *kam_list_paths(kam_list_t *l, const kam_char16 *s,
+                                 kam_usize n);
+
+/* The path after p in such a list. The last one is empty. */
+static inline const kam_char16 *kam_path_next(const kam_char16 *p) {
+    return p + kam_strlen16(p) + 1;
+}
 
 #endif

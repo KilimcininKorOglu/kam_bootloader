@@ -482,9 +482,12 @@ static kam_u8 *kam_file_devpath(kam_boot_services_t *bs, kam_handle_t dev,
     return buf;
 }
 
-/* EFI chainload: LoadImage/StartImage of a file on the volume dev. */
+/* EFI chainload: LoadImage/StartImage of a file on the volume dev. A
+ * program without options gets none, not an empty text: a UKI then takes
+ * the command line that it brings. */
 static kam_status_t kam_chainload(kam_ctx_t *c, kam_handle_t dev,
-                                  const kam_char16 *file) {
+                                  const kam_char16 *file,
+                                  const char *options) {
     kam_handle_t child = 0;
     kam_status_t s = KAM_EFI_NOT_FOUND;
     kam_u8 *path;
@@ -498,6 +501,9 @@ static kam_status_t kam_chainload(kam_ctx_t *c, kam_handle_t dev,
         s = kam_load_image(c->bs, c->image, path, &child);
         if (KAM_EFI_ERROR(s))
             kam_log_status("KAM: LoadImage", s);
+        else if (options[0] &&
+                 KAM_EFI_ERROR(s = kam_set_cmdline(c->bs, child, options)))
+            c->bs->unload_image(child);
         if (!KAM_EFI_ERROR(s) && child)
             s = c->bs->start_image(child, 0, 0);
         kam_free(c->bs, path);
@@ -568,7 +574,7 @@ static kam_status_t kam_start_iso(kam_ctx_t *c, kam_file_proto_t *f) {
     }
     dev = kam_ramdisk_volume(c->bs, &rd, KAM_P_LOADER);
     if (dev) {
-        s = kam_chainload(c, dev, KAM_P_LOADER);
+        s = kam_chainload(c, dev, KAM_P_LOADER, "");
     } else {
         kam_log("KAM: no UEFI loader for this machine in the ISO\n");
         s = KAM_EFI_NOT_FOUND;
@@ -633,10 +639,34 @@ static int kam_cmdline_fits(kam_ctx_t *c, const kam_entry_t *e) {
            n <= kam_bz_cmdline_max(head);
 }
 
+static void kam_close_initrds(kam_initrds_t *ird) {
+    while (ird->count > 0) {
+        kam_file_proto_t *f = ird->file[--ird->count];
+        f->close(f);
+    }
+}
+
+static kam_status_t kam_open_initrds(kam_ctx_t *c, const kam_char16 *path,
+                                     kam_initrds_t *ird) {
+    ird->count = 0;
+    for (; path[0]; path = kam_path_next(path)) {
+        kam_status_t s = KAM_EFI_UNSUPPORTED;
+        if (ird->count < KAM_INITRD_MAX)
+            s = c->root->open(c->root, &ird->file[ird->count], path,
+                              KAM_EFI_FILE_MODE_READ, 0);
+        if (KAM_EFI_ERROR(s)) {
+            kam_close_initrds(ird);
+            return s;
+        }
+        ird->count++;
+    }
+    return KAM_EFI_SUCCESS;
+}
+
 static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
-    kam_file_proto_t *initrd = 0;
+    kam_initrds_t initrd;
     kam_handle_t kernel = 0;
-    kam_status_t s = KAM_EFI_SUCCESS;
+    kam_status_t s;
 
     kam_log("KAM: starting Linux ");
     kam_log_path(e->path);
@@ -645,9 +675,7 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
         kam_log("KAM: the command line is too long for this kernel\n");
         return KAM_EFI_UNSUPPORTED;
     }
-    if (e->initrd[0])
-        s = c->root->open(c->root, &initrd, e->initrd, KAM_EFI_FILE_MODE_READ,
-                          0);
+    s = kam_open_initrds(c, e->initrd, &initrd);
     if (KAM_EFI_ERROR(s)) {
         kam_log_status("KAM: initrd file", s);
         return s;
@@ -657,13 +685,12 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
         kam_log_status("KAM: Linux kernel", s);
     } else {
         kam_log_flush(c->own_root);
-        s = kam_linux_start(c->bs, kernel, e->cmdline, initrd);
+        s = kam_linux_start(c->bs, kernel, e->cmdline, &initrd);
         kam_log("KAM: Linux returned, status ");
         kam_log_hex(s);
         kam_log("\n");
     }
-    if (initrd)
-        initrd->close(initrd);
+    kam_close_initrds(&initrd);
     kam_log_flush(c->own_root);
     return s;
 }
@@ -786,7 +813,7 @@ static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
     case KAM_ENTRY_ISO:
         return kam_boot_iso(c, e->path);
     default:
-        return kam_chainload(c, e->dev, e->path);
+        return kam_chainload(c, e->dev, e->path, e->cmdline);
     }
 }
 

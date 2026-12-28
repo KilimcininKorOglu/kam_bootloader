@@ -10,6 +10,7 @@
 #include "kam/bios_call.h"
 #include "kam/bios_console.h"
 #include "kam/bios_core.h"
+#include "kam/bios_bls.h"
 #include "kam/bios_linux.h"
 #include "kam/config.h"
 #include "kam/elf.h"
@@ -193,6 +194,34 @@ static void kam_load_config(void) {
     kam_puts(", values ignored: ");
     kam_put_u64(kam_cfg.list.skipped);
     kam_putc('\n');
+}
+
+/* The Linux entries of a partition other than our own. */
+static void kam_add_part(const kam_part_t *p, kam_u32 *vol) {
+    const char *uuid = kam_picked.fs.uuid;
+    kam_usize n = 0;
+    if (p->start == kam_own.blk.start ||
+        !kam_mount(&kam_picked, p->start, p->count) || uuid[0] == 0)
+        return;
+    while (uuid[n])
+        n++;
+    uuid = kam_list_text(&kam_cfg.list, (const kam_u8 *)uuid, n);
+    if (uuid)
+        kam_bios_bls(&kam_picked.fs, uuid, ++*vol, &kam_cfg.list);
+}
+
+/* The entries that Linux systems write, from every partition. */
+static void kam_add_bls(void) {
+    kam_usize first = kam_cfg.list.count;
+    kam_parts_t parts;
+    kam_part_t p;
+    kam_u32 vol = 0;
+    kam_bios_bls(&kam_own.fs, "", 0, &kam_cfg.list);
+    if (kam_disk.ratio == 1 && kam_parts_open(&parts, &kam_whole)) {
+        while (kam_parts_next(&parts, &p))
+            kam_add_part(&p, &vol);
+    }
+    kam_bls_sort(&kam_cfg.list, first);
 }
 
 /* \KAM\KERNEL.ELF needs no KAM.INI entry. */
@@ -441,6 +470,7 @@ kam_bios_main(const kam_handoff_t *hand) {
     kam_print_e820(kam_map());
     kam_open_volume(hand);
     kam_load_config();
+    kam_add_bls();
     kam_add_default();
     if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY)
         kam_halt("KAM: nothing bootable found, halting\n");

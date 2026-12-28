@@ -29,6 +29,9 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   by volume and path).
 - Files on ext2, ext3 and ext4 partitions as well as on FAT, on UEFI and
   BIOS, symbolic links included.
+- New kernels without a change to `KAM.INI`: the boot entries that Linux
+  systems write (Boot Loader Specification) and, on UEFI, unified kernel
+  images are in the menu by themselves, the newest version first.
 - The same menu on UEFI and BIOS: arrow keys, scrolling, submenus, up to
   128 entries, command lines of up to 4095 characters.
 - An in-memory boot log mirrored to ConOut and flushed to
@@ -144,6 +147,7 @@ make run-aa64
 | `test-fs`                                           | Host test: ext2/3/4 images of `mke2fs` in every flavour, compared file by file, and damaged images under AddressSanitizer  |
 | `test-ext-x64`, `test-ext-aa64`                     | Linux from an ext4 partition by UUID and label, through symbolic links                                                     |
 | `test-bios-ext`, `test-bios-extpwd`                 | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                 |
+| `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | A new kernel becomes the default without a change to KAM, several initrd files, unified kernel image, entry on a USB stick |
 | `complexity`                                        | No function above cyclomatic complexity 10                                                                                 |
 
 Three more targets boot a kernel that you supply. They are not part of
@@ -217,6 +221,28 @@ path \KAM\VMLINUZ.OLD
   on ext2, ext3 and ext4 are case-sensitive.
 - On UEFI, KAM also lists the `KERNEL.ELF`, `.EFI` and `.ISO` files in the
   root and in `/boot` of ext partitions.
+
+### Entries of Linux systems
+
+KAM reads these files at every boot, from each FAT and ext partition:
+
+- `/loader/entries/*.conf`, or `/boot/loader/entries/*.conf` when the first
+  directory is missing. Fedora, for example, writes such a file for every
+  kernel.
+- `/EFI/Linux/*.efi` (or `/boot/EFI/Linux/*.efi`): a kernel, its initrd and
+  its command line in one file. UEFI only.
+
+They follow the entries of `KAM.INI`. Without `KAM.INI` the first of them
+is the default. Such entries on other disks than the one KAM started from
+come at the end of the menu, so a USB stick does not take over the default.
+BIOS reads the boot drive only.
+
+- KAM does not list an entry that it cannot start: another architecture, a
+  `devicetree`, a `profile`, a network address, or an `.efi` file on BIOS.
+- An entry whose boot counter in the file name is used up goes to the end.
+  KAM does not change the counter.
+- A whole word like `$kernelopts` in an entry gets its value from
+  `grub2/grubenv`. A `$` inside a word stays as it is.
 
 Generate the password lines with:
 

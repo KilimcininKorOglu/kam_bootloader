@@ -39,6 +39,27 @@ static inline int kam_devpath_names(const kam_u8 *path, const kam_u16 *file) {
     return *file == 0;
 }
 
+/* Bytes of the nodes that name the whole disk: up to the partition node
+ * (type 4, subtype 1 on a disk or 2 on a CD). */
+static inline kam_usize kam_devpath_disk(const kam_u8 *p) {
+    kam_usize len = kam_devpath_len(p), off = 0;
+    while (off < len && (p[off] != 4 || (p[off + 1] != 1 && p[off + 1] != 2)))
+        off += (kam_usize)p[off + 2] | ((kam_usize)p[off + 3] << 8);
+    return off;
+}
+
+/* a and b lie on the same disk. */
+static inline int kam_devpath_same_disk(const kam_u8 *a, const kam_u8 *b) {
+    kam_usize n = kam_devpath_disk(a), i;
+    if (n == 0 || kam_devpath_disk(b) != n)
+        return 0;
+    for (i = 0; i < n; i++) {
+        if (a[i] != b[i])
+            return 0;
+    }
+    return 1;
+}
+
 /* path is the device parent or something behind it. */
 static inline int kam_devpath_under(const kam_u8 *path, const kam_u8 *parent) {
     kam_usize len = kam_devpath_len(parent);

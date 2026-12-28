@@ -40,6 +40,20 @@ typedef struct kam_piece {
     kam_u64 at;
 } kam_piece_t;
 
+/* The files of the initrd, one after another. The kernel looks for the next
+ * archive on a multiple of 4 bytes. */
+#define KAM_INITRD_ALIGN 4u
+typedef struct kam_ramdisk_files {
+    kam_node_t node[KAM_INITRD_MAX];
+    kam_usize count;
+    kam_u64 at;
+    kam_u64 size;
+} kam_ramdisk_files_t;
+
+static kam_u64 kam_initrd_padded(kam_u64 at) {
+    return (at + KAM_INITRD_ALIGN - 1) & ~(kam_u64)(KAM_INITRD_ALIGN - 1);
+}
+
 static void kam_set32(kam_u8 *p, kam_u32 v) {
     int i;
     for (i = 0; i < 4; i++)
@@ -47,27 +61,63 @@ static void kam_set32(kam_u8 *p, kam_u32 v) {
 }
 
 static const char *kam_piece_find(const kam_linux_boot_t *b,
-                                  const kam_char16 *path, kam_piece_t *p,
+                                  const kam_char16 *path, kam_node_t *node,
                                   const char *missing) {
-    kam_fs_status_t s = kam_fs_find(b->fs, path, &p->node);
-    if (s == KAM_FS_OK && p->node.type == KAM_NODE_FILE)
+    kam_fs_status_t s = kam_fs_find(b->fs, path, node);
+    if (s == KAM_FS_OK && node->type == KAM_NODE_FILE)
         return 0;
     return s == KAM_FS_OK || s == KAM_FS_MISSING
                ? missing
                : "KAM: the boot files are unreadable";
 }
 
+static const char *kam_find_initrd(const kam_linux_boot_t *b,
+                                   kam_ramdisk_files_t *ird) {
+    const kam_char16 *path = b->initrd;
+    ird->count = 0;
+    ird->size = 0;
+    for (; path[0]; path = kam_path_next(path)) {
+        kam_node_t *node = &ird->node[ird->count];
+        const char *why = "KAM: too many initrd files";
+        if (ird->count < KAM_INITRD_MAX)
+            why = kam_piece_find(b, path, node, "KAM: initrd file missing");
+        if (!why && node->size >= b->top - kam_initrd_padded(ird->size))
+            why = "KAM: the initrd does not fit in free RAM";
+        if (why)
+            return why;
+        ird->size = kam_initrd_padded(ird->size) + node->size;
+        ird->count++;
+    }
+    return 0;
+}
+
 /* As high as the kernel allows, above the memory it runs in. */
 static const char *kam_place_initrd(const kam_linux_boot_t *b,
                                     const kam_bz_t *k, kam_u64 above,
-                                    kam_piece_t *ird) {
+                                    kam_ramdisk_files_t *ird) {
     kam_u64 end = k->initrd_end < b->top ? k->initrd_end : b->top;
     ird->at = 0;
-    if (ird->node.size == 0)
+    if (ird->size == 0)
         return 0;
-    if (ird->node.size < end)
-        ird->at = kam_memmap_top(b->map, ird->node.size, above, end);
+    if (ird->size < end)
+        ird->at = kam_memmap_top(b->map, ird->size, above, end);
     return ird->at ? 0 : "KAM: the initrd does not fit in free RAM";
+}
+
+static const char *kam_load_initrd(const kam_linux_boot_t *b,
+                                   const kam_ramdisk_files_t *ird) {
+    kam_u8 *dst = (kam_u8 *)ird->at;
+    kam_u64 at = 0;
+    kam_usize i;
+    for (i = 0; i < ird->count; i++) {
+        while (at != kam_initrd_padded(at))
+            dst[at++] = 0;
+        if (kam_fs_read(b->fs, &ird->node[i], 0, dst + at,
+                        ird->node[i].size) != KAM_FS_OK)
+            return "KAM: initrd file unreadable";
+        at += ird->node[i].size;
+    }
+    return 0;
 }
 
 static void kam_fill_screen(kam_u8 *si, kam_u8 row) {
@@ -103,7 +153,7 @@ static void kam_copy_header(kam_u8 *zp, const kam_u8 *head) {
 }
 
 static void kam_fill_params(const kam_linux_boot_t *b, const kam_u8 *head,
-                            kam_u64 kernel, const kam_piece_t *ird) {
+                            kam_u64 kernel, const kam_ramdisk_files_t *ird) {
     kam_u8 *zp = (kam_u8 *)KAM_LINUX_PARAMS;
     kam_u8 *cmdline = (kam_u8 *)KAM_LINUX_CMDLINE;
     kam_usize i;
@@ -118,8 +168,8 @@ static void kam_fill_params(const kam_linux_boot_t *b, const kam_u8 *head,
     kam_set32(zp + KAM_ZP_CODE32, (kam_u32)kernel);
     kam_set32(zp + KAM_ZP_INITRD, (kam_u32)ird->at);
     kam_set32(zp + KAM_ZP_EXT_INITRD, (kam_u32)(ird->at >> 32));
-    kam_set32(zp + KAM_ZP_INITRD_SIZE, (kam_u32)ird->node.size);
-    kam_set32(zp + KAM_ZP_EXT_INITRD_SIZE, (kam_u32)(ird->node.size >> 32));
+    kam_set32(zp + KAM_ZP_INITRD_SIZE, (kam_u32)ird->size);
+    kam_set32(zp + KAM_ZP_EXT_INITRD_SIZE, (kam_u32)(ird->size >> 32));
     kam_set32(zp + KAM_ZP_CMDLINE, KAM_LINUX_CMDLINE);
     for (i = 0; b->cmdline[i]; i++)
         cmdline[i] = (kam_u8)b->cmdline[i];
@@ -155,14 +205,11 @@ __attribute__((noreturn)) static void kam_enter(kam_u64 entry) {
 
 static const char *kam_load_pieces(const kam_linux_boot_t *b,
                                    const kam_bz_t *k, const kam_piece_t *kernel,
-                                   const kam_piece_t *ird) {
+                                   const kam_ramdisk_files_t *ird) {
     if (kam_fs_read(b->fs, &kernel->node, k->setup, (void *)kernel->at,
                     k->payload) != KAM_FS_OK)
         return "KAM: kernel file unreadable";
-    if (ird->at && kam_fs_read(b->fs, &ird->node, 0, (void *)ird->at,
-                               ird->node.size) != KAM_FS_OK)
-        return "KAM: initrd file unreadable";
-    return 0;
+    return ird->at ? kam_load_initrd(b, ird) : 0;
 }
 
 static const char *kam_read_head(const kam_linux_boot_t *b,
@@ -184,13 +231,13 @@ static const char *kam_read_head(const kam_linux_boot_t *b,
 
 const char *kam_bios_linux(const kam_linux_boot_t *b) {
     static kam_u8 head[KAM_BZ_HEAD];
-    static kam_piece_t kernel, ird;
+    static kam_piece_t kernel;
+    static kam_ramdisk_files_t ird;
     kam_bz_t k;
     const char *why =
-        kam_piece_find(b, b->path, &kernel, "KAM: kernel file missing");
-    ird.node.size = 0;
-    if (!why && b->initrd[0])
-        why = kam_piece_find(b, b->initrd, &ird, "KAM: initrd file missing");
+        kam_piece_find(b, b->path, &kernel.node, "KAM: kernel file missing");
+    if (!why)
+        why = kam_find_initrd(b, &ird);
     if (!why)
         why = kam_read_head(b, &kernel, head, &k);
     if (why)

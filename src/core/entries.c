@@ -17,6 +17,11 @@ kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind) {
     e->initrd = kam_no_path;
     e->cmdline = "";
     e->volume = "";
+    e->name = "";
+    e->sort_key = "";
+    e->machine = "";
+    e->version = "";
+    e->rank = 0;
     e->dev = 0;
     e->vol = 0;
     e->menu = 0;
@@ -49,7 +54,7 @@ const char *kam_list_text(kam_list_t *l, const kam_u8 *s, kam_usize n) {
 const kam_char16 *kam_list_path(kam_list_t *l, const kam_char16 *s,
                                 kam_usize n) {
     kam_usize lead = n > 0 && s[0] != '\\' && s[0] != '/';
-    kam_char16 *p = kam_take(l, n + lead + 1);
+    kam_char16 *p = kam_take(l, n + lead + 2);
     kam_usize i;
     if (!p)
         return 0;
@@ -58,5 +63,18 @@ const kam_char16 *kam_list_path(kam_list_t *l, const kam_char16 *s,
     for (i = 0; i < n; i++)
         p[lead + i] = (kam_char16)(s[i] == '/' ? '\\' : s[i]);
     p[lead + n] = 0;
+    p[lead + n + 1] = 0; /* also a list of one path */
+    return p;
+}
+
+const kam_char16 *kam_list_paths(kam_list_t *l, const kam_char16 *s,
+                                 kam_usize n) {
+    kam_char16 *p = kam_take(l, n + 1);
+    kam_usize i;
+    if (!p)
+        return 0;
+    for (i = 0; i < n; i++)
+        p[i] = s[i];
+    p[n] = 0;
     return p;
 }
