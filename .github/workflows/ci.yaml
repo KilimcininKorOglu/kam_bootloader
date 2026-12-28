@@ -51,4 +51,11 @@ jobs:
           sudo kam-install status
           sudo dpkg --purge kam-bootloader
           test ! -e /usr/lib/kam
-          rpm -qlp build/packages/kam-bootloader-0.0.1.noarch.rpm
+
+      - name: Install and remove the rpm on Fedora
+        run: |
+          docker run --rm -v "$PWD/build/packages:/packages:ro" fedora:44 sh -eux -c '
+            dnf install -y --setopt=install_weak_deps=False /packages/kam-bootloader-0.0.1.noarch.rpm
+            kam-install status
+            dnf remove -y kam-bootloader
+            test ! -e /usr/lib/kam'

@@ -30,6 +30,12 @@ $(SHIM)/shim%.efi.signed:
 	python3 tools/fetchdeb.py --url $(SNAPSHOT)/$(SHIM_ID_$*) \
 	  --sha256 $(SHIM_SHA_$*) --out $(SHIM) usr/lib/shim/shim$*.efi.signed
 
+# Its licence, for the packages that carry it.
+$(SHIM)/doc/copyright:
+	python3 tools/fetchdeb.py --url $(SNAPSHOT)/$(SHIM_ID_x64) \
+	  --sha256 $(SHIM_SHA_x64) --out $(SHIM)/doc \
+	  usr/share/doc/shim-signed/copyright
+
 $(SHIM)/OVMF_VARS_4M.ms.fd:
 	python3 tools/fetchdeb.py --url $(LAUNCHPAD)/ovmf-generic_$(EDK2_VER)_all.deb \
 	  --sha256 $(OVMF_SHA) --out $(SHIM) \

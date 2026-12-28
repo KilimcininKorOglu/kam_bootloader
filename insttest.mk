@@ -24,10 +24,10 @@ test-installed-x64: $(BUILD)/esp_installed.img
 	  -drive format=raw,file=$(BUILD)/esp_installed.img -nographic -net none
 	! grep -a -q -i -e "2) " -e "fbx64" $(BUILD)/test_installed_x64.log
 
-# --- The installer, in a real Debian. Not part of test-all, because it needs
+# --- The installer, in a real Debian or Ubuntu. Not part of test-all, because it needs
 # a system image and packages (see tests/test_install.py):
 #   make test-install IMAGE=debian-13-genericcloud-amd64.raw PACKAGES=debs
-# CASES picks some of: bios uefi refuse secboot.
+# CASES picks some of: mbr bios uefi refuse secboot.
 QEMU_X64_VARS ?= /opt/homebrew/share/qemu/edk2-i386-vars.fd
 test-install: packages-deb $(SHIM)/OVMF_VARS_4M.ms.fd
 	python3 tests/test_install.py --image $(IMAGE) --packages $(PACKAGES) \
@@ -38,7 +38,8 @@ test-install: packages-deb $(SHIM)/OVMF_VARS_4M.ms.fd
 # --- Packages for Linux: make packages VERSION=0.5. The rpm needs rpmbuild.
 VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | tr -d v)
 PKG := $(BUILD)/packages
-packages-deb: uefi-x64 uefi-aa64 $(BUILD)/mbr.bin $(BUILD)/stage2.bin
+packages-deb: uefi-x64 uefi-aa64 $(BUILD)/mbr.bin $(BUILD)/stage2.bin \
+  $(SHIM)/shimx64.efi.signed $(SHIM)/shimaa64.efi.signed $(SHIM)/doc/copyright
 	python3 tools/mkpkg.py --version $(VERSION) --build $(BUILD) --out $(PKG)
 
 packages: packages-deb

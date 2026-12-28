@@ -4,7 +4,7 @@ Name:           kam-bootloader
 Version:        %{kam_version}
 Release:        1
 Summary:        Small boot loader for UEFI and BIOS
-License:        MIT
+License:        MIT AND BSD-2-Clause
 URL:            https://github.com/KilimcininKorOglu/kam_bootloader
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
@@ -44,3 +44,4 @@ fi
 /usr/lib/kam
 %{_sbindir}/kam-install
 %license /usr/share/doc/%{name}/copyright
+%license /usr/share/doc/%{name}/copyright.shim

@@ -4,7 +4,8 @@
   kam-bootloader_VERSION_all.deb  for Debian and Ubuntu
   kam-bootloader-VERSION.tar.gz   for other systems, and the source of the rpm
 
-Both hold the same files. Installing a package does not change how the
+Both hold the same files, among them the shim of Debian (build/shim, see
+secboot.mk) for systems with Secure Boot that have none. Installing a package does not change how the
 computer starts, that is what kam-install does. The same input gives the same
 bytes: every time in the files is 0.
 Usage: mkpkg.py --version 0.5 --build build --out DIR
@@ -83,6 +84,11 @@ def payload(build: str) -> List[Item]:
                       read_file(ROOT, 'install', 'kam-install')))
     items.append(Item('usr/sbin/kam-install', 0o777, b'',
                       '../lib/kam/kam-install'))
+    items += [Item(f'usr/lib/kam/shim/{n}.efi', 0o644,
+                   read_file(build, 'shim', n + '.efi.signed'))
+              for n in ('shimx64', 'mmx64', 'shimaa64', 'mmaa64')]
+    items.append(Item(f'usr/share/doc/{NAME}/copyright.shim', 0o644,
+                      read_file(build, 'shim', 'doc', 'copyright')))
     hook = read_file(ROOT, 'install', 'kernel-hook')
     items += [Item(h, 0o755, hook) for h in HOOKS]
     items.append(Item(f'usr/share/doc/{NAME}/copyright', 0o644,

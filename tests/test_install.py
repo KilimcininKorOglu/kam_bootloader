@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""test_install.py: install KAM into a real Debian in QEMU, start the system
-with it, take it away again and start the system with its own boot loader.
+"""test_install.py: install KAM into a real Debian or Ubuntu in QEMU, start the
+system with it, take it away again and start it with its own boot loader.
 
-IMAGE is a raw Debian 13 cloud image for amd64 (debian-13-genericcloud), it
-is never changed. PACKAGES is a directory with the .deb files of efibootmgr,
-libefiboot1t64, libefivar1t64 and sbsigntool.
+IMAGE is a raw cloud image for amd64 (debian-13-genericcloud or
+ubuntu-26.04-server-cloudimg), it is never changed. PACKAGES is a directory
+with the .deb files that the image lacks. Debian: efibootmgr, libefiboot1t64,
+libefivar1t64 and sbsigntool. Ubuntu: sbsigntool.
 Usage: test_install.py --image IMAGE --packages DIR --build build
            --kam KAM.deb --firmware CODE.fd --vars VARS.fd
            --e2fsprogs DIR [CASE...]
-Cases: bios uefi refuse secboot (needs build/shim). They run side by side.
+Cases: mbr (Debian only) bios uefi refuse secboot (needs build/shim). They
+run side by side.
 """
 import argparse
 import os
@@ -26,17 +28,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..', 'tools')
 SECTOR = 512
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')  # x86-64
+BOOT_TYPE = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')  # /boot
 OPTIONS = 'ro console=ttyS0 cloud-init=disabled'
 
 # "! command" does not stop a script that runs with set -e.
-FAILS = 'fails() { if "$@"; then echo "must fail: $*"; exit 1; fi; }\n'
+# "area" is what an installation on BIOS may write to: everything before the
+# first partition, and the BIOS boot partition.
+HELPERS = r'''
+fails() { if "$@"; then echo "must fail: $*"; exit 1; fi; }
+area() {
+    dd if=/dev/vda bs=512 count=2048
+    if [ -b /dev/vda14 ]; then cat /dev/vda14; fi
+}
+'''
+
+MOUNT_ESP = 'mountpoint -q /boot/efi || mount /boot/efi\n'
 
 # The first job of every case. The service runs job.sh of a volume with the
 # label KAMJOB at each later start that has one.
 SETUP = r'''
 mount -o remount,rw /
-mount /boot/efi
-dpkg -i /run/job/packages/*.deb
+''' + MOUNT_ESP + r'''dpkg -i /run/job/packages/*.deb
 [ ! -e /boot/loader/entries ]
 systemctl mask -q ssh ssh.socket e2scrub_reap unattended-upgrades
 cat > /usr/local/sbin/kam-job <<'END'
@@ -62,15 +74,15 @@ printf '%s\n' '[Unit]' 'After=local-fs.target' '[Service]' 'Type=oneshot' \
     'WantedBy=multi-user.target' > /etc/systemd/system/kam-job.service
 systemctl enable -q kam-job.service
 sed -i 's/ ro / ro cloud-init=disabled /' /boot/grub/grub.cfg
-dd if=/dev/vda bs=512 count=8191 of=/root/start
+area > /root/start
 '''
 
 # The menu follows the kernels: one comes, one goes.
 HOOKS = r'''
-cp /boot/vmlinuz-6.* /boot/vmlinuz-6.99.0-test
+cp "/boot/vmlinuz-$(uname -r)" /boot/vmlinuz-6.99.0-test
 echo x > /boot/initrd.img-6.99.0-test
 /etc/initramfs/post-update.d/zz-kam 6.99.0-test
-grep -qx 'initrd /boot/initrd.img-6.99.0-test' \
+grep -Eqx 'initrd (/boot)?/initrd.img-6.99.0-test' \
     /boot/loader/entries/kam-6.99.0-test.conf
 rm /boot/vmlinuz-6.99.0-test /boot/initrd.img-6.99.0-test
 /etc/kernel/postrm.d/zz-kam 6.99.0-test
@@ -78,17 +90,19 @@ rm /boot/vmlinuz-6.99.0-test /boot/initrd.img-6.99.0-test
 [ "$(ls /boot/loader/entries | wc -l)" = 1 ]
 '''
 
-BY_HAND = 'kam-install uninstall\n'
-BY_PACKAGE = r'''
+# GRUB adds BOOT_IMAGE= to the options, so without it KAM started the kernel.
+BY_KAM = 'fails grep BOOT_IMAGE= /proc/cmdline\n'
+BY_HAND = BY_KAM + 'kam-install uninstall\n'
+BY_PACKAGE = BY_KAM + r'''
 dpkg -r kam-bootloader
 [ ! -e /usr/lib/kam ]
 dpkg -i /run/job/packages/kam-bootloader_*.deb
 '''
 UNINSTALL = r'''
 kam-install status | grep 'not installed'
-dd if=/dev/vda bs=512 count=8191 of=/root/now
+area > /root/now
 cmp /root/now /root/start
-[ -z "$(ls /boot/loader/entries)" ]
+[ ! -e /boot/loader ]
 [ ! -e /boot/efi/EFI/KAM ]
 [ -s /etc/kernel/cmdline ]
 '''
@@ -99,7 +113,7 @@ BIOS = r'''
 kam-install install
 kam-install install
 kam-install status | grep 'KAM starts from /dev/vda'
-dd if=/dev/vda bs=512 count=8191 of=/root/now
+area > /root/now
 cmp -i 440 -n 72 /root/now /root/start
 cmp -l /root/now /root/start > /root/diff || true
 [ -s /root/diff ]
@@ -108,6 +122,32 @@ awk '$1 > 440 && $3 != 0 { bad = 1 } END { exit bad }' /root/diff
 dd if=/var/lib/kam/mbr.before of=/root/now bs=440 count=1 conv=notrunc
 cmp -n 512 /root/now /root/start
 ''' + HOOKS
+
+# An MBR disk, the usual one of a BIOS computer. Its disk signature is zero,
+# which some tools leave there: the disk has no ID then.
+GRUB_ON_MBR = r'''
+grub-install --target=i386-pc /dev/vda
+rm /etc/default/grub.d/10_cloud.cfg
+update-grub
+sed -i 's/ ro / ro cloud-init=disabled /' /boot/grub/grub.cfg
+sync
+area > /root/start
+'''
+# Another boot loader takes the first sector and the place of stage2. A new
+# installation must save that loader and may not wipe what is not KAM.
+TAKEN_OVER = r'''
+kam-install install
+at=$(sed -n 's/^stage2=//p' /var/lib/kam/state)
+count=$(sed -n 's/^stage2_count=//p' /var/lib/kam/state)
+dd if=/root/start of=/dev/vda bs=440 count=1 conv=notrunc
+yes other | dd of=/dev/vda bs=512 seek=$at count=4 iflag=fullblock conv=notrunc
+kam-install status | grep 'another boot loader'
+kam-install install
+dd if=/dev/vda bs=512 skip=$at count=4 of=/root/other
+yes other | head -c 2048 | cmp - /root/other
+cmp -n 440 /var/lib/kam/mbr.before /root/start
+dd if=/dev/zero of=/dev/vda bs=512 seek=$at count=$count conv=notrunc
+'''
 
 UEFI = r'''
 kam-install install
@@ -161,17 +201,38 @@ fails kam-install install --mok-hash /root/empty
 [ ! -e /var/lib/kam ]
 order=$(efibootmgr | grep BootOrder)
 mokutil --generate-hash=kamtest > /root/hash
+# A system without a shim gets the one of the package.
+mkdir /root/away
+for f in /boot/efi/EFI/*/shimx64.efi /usr/lib/shim/shimx64.efi.signed*; do
+    if [ -e "$f" ]; then mkdir -p "/root/away${f%/*}"; mv "$f" "/root/away$f"; fi
+done
+kam-install install --mok-hash /root/hash
+cmp /boot/efi/EFI/KAM/shimx64.efi /usr/lib/kam/shim/shimx64.efi
+cmp /boot/efi/EFI/KAM/mmx64.efi /usr/lib/kam/shim/mmx64.efi
+kam-install uninstall
+[ -z "$(mokutil --list-new)" ]
+cp -r /root/away/* /
 kam-install install --mok-hash /root/hash
 kam-install status | grep waiting
 [ "$(efibootmgr | grep BootOrder)" = "$order" ]
 [ "$(stat -c %a /var/lib/kam/kam.key)" = 600 ]
 [ "$(stat -c %a /var/lib/kam)" = 700 ]
 '''
+# Nobody pressed a key in the ten seconds that MokManager waits.
+KEY_MISSED = r'''
+grep BOOT_IMAGE= /proc/cmdline
+kam-install status | grep waiting
+kam-install uninstall
+[ -z "$(mokutil --list-new)" ]
+kam-install install --mok-hash /root/hash
+'''
+MISSED = ['Press any key', '', 'GRUB', '', 'login:']
 KEY_KNOWN = r'''
 kam-install install
 dpkg -i /run/job/packages/kam-bootloader_*.deb
 kam-install status | grep 'KAM is the first boot entry'
 kam-install update
+echo "GRUBS=$(ls /boot/efi/EFI/*/grubx64.efi | grep -vc EFI/KAM)"
 '''
 CONFIRM = ['Press any key', r'\r', 'Enroll MOK', r'\d\r', 'Continue', r'\d\r',
            'Enroll the key(s)?', r'\d\r', 'Password', r'kamtest\r', 'Reboot',
@@ -192,18 +253,18 @@ def run(cmd: List[str]) -> str:
     return out
 
 
-def root_partition(image: str) -> Tuple[int, int, str]:
-    """First sector, number of sectors and ID of the root partition."""
+def partition(image: str, kind: uuid.UUID) -> Tuple[int, int, str]:
+    """First sector, number of sectors and ID, or zeros when none is there."""
     with open(image, 'rb') as f:
         f.seek(SECTOR + 72)
         f.seek(struct.unpack('<Q', f.read(8))[0] * SECTOR)
         table = f.read(128 * 128)
     for at in range(0, len(table), 128):
-        if table[at:at + 16] == ROOT_TYPE.bytes_le:
+        if table[at:at + 16] == kind.bytes_le:
             first, last = struct.unpack_from('<QQ', table, at + 32)
             return (first, last - first + 1,
                     str(uuid.UUID(bytes_le=table[at + 16:at + 32])))
-    raise Failed('the image has no x86-64 root partition')
+    return 0, 0, ''
 
 
 def mbr_disk(path: str, data: bytes, start: int, fill: int) -> None:
@@ -235,6 +296,8 @@ class Machine:
         self.disk = self.path('disk.qcow2')
         run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'raw', '-b',
              os.path.abspath(a.image), self.disk])
+        self.format = 'qcow2'
+        self.root = f'PARTUUID={a.root}'
         self.firmware: List[str] = []
         self.more: List[str] = []
 
@@ -255,7 +318,8 @@ class Machine:
     def command(self, extra: List[str]) -> List[str]:
         return (['qemu-system-x86_64', '-m', '1024', '-smp', '2',
                  '-nographic', '-net', 'none'] + self.firmware +
-                ['-drive', f'if=virtio,format=qcow2,file={self.disk}'] + extra)
+                ['-drive', f'if=virtio,format={self.format},file={self.disk}']
+                + extra)
 
     def boot(self, name: str, steps: List[str]) -> None:
         run([sys.executable, os.path.join(TOOLS, 'expect_boot.py'),
@@ -268,7 +332,7 @@ class Machine:
         tree = self.path(name)
         os.mkdir(tree)
         with open(os.path.join(tree, 'job.sh'), 'w', encoding='ascii') as f:
-            f.write(FAILS + script)
+            f.write(HELPERS + script)
         packages = os.path.join(tree, 'packages')
         shutil.copytree(self.a.packages, packages)
         shutil.copy(self.a.kam, packages)
@@ -291,7 +355,7 @@ class Machine:
                  'echo JOB-EXIT $$?; sync')
         return ['-kernel', os.path.join(self.work, 'vmlinuz'),
                 '-initrd', os.path.join(self.work, 'initrd'), '-append',
-                f'root=PARTUUID={self.a.root} {OPTIONS} '
+                f'root={self.root} {OPTIONS} '
                 'systemd.unit=kernel-command-line.service '
                 'systemd.run_success_action=poweroff-force '
                 f'systemd.run="/bin/sh -c \'{shell}\'"']
@@ -308,14 +372,13 @@ class Machine:
             raise Failed(f'job {name} in {log}:\n{job[-3000:]}')
 
 
-def options_line(a: argparse.Namespace) -> str:
-    return (f"echo 'root=PARTUUID={a.root} {OPTIONS}' > "
-            '/etc/kernel/cmdline\n')
+def options_line(m: Machine) -> str:
+    return f"echo 'root={m.root} {OPTIONS}' > /etc/kernel/cmdline\n"
 
 
 def cycle(m: Machine, install: str, uninstall: str) -> None:
     m.job('setup', SETUP, direct=True)
-    m.job('install', options_line(m.a) + install)
+    m.job('install', options_line(m) + install)
     m.boot('kam', WITH_KAM)
     m.job('uninstall', uninstall)
     m.boot('grub', WITH_GRUB)
@@ -348,20 +411,64 @@ def case_refuse(m: Machine) -> None:
     m.job('refuse', REFUSE)
 
 
+def check_menu(m: Machine) -> None:
+    """KAM lists the shim and the GRUBs of the system, not its own files."""
+    with open(m.path('known.log'), 'rb') as f:
+        grubs = re.findall(rb'(?m)^GRUBS=(\d+)', f.read())
+    with open(m.path('kam.log'), 'rb') as f:
+        menu = f.read().lower()
+    found = [menu.count(name + b' [efi]') for name in
+             (b'shimx64.efi', b'grubx64.efi', b'mmx64.efi')]
+    if not grubs or found != [1, int(grubs[0]), 0]:
+        raise Failed(f'shim, GRUB and MokManager in the menu: {found}, '
+                     f'GRUBs on the disk: {grubs}')
+
+
 def case_secboot(m: Machine) -> None:
     shim = os.path.join(m.a.build, 'shim')
     m.job('setup', SETUP, direct=True)
     m.use_uefi(os.path.join(shim, 'OVMF_CODE_4M.secboot.fd'),
                os.path.join(shim, 'OVMF_VARS_4M.ms.fd'), True)
-    m.job('asked', options_line(m.a) + KEY_ASKED)
+    m.job('asked', options_line(m) + KEY_ASKED)
+    m.boot('missed', MISSED)
+    m.job('again', KEY_MISSED)
     m.boot('confirm', CONFIRM)
     m.job('known', KEY_KNOWN)
     m.boot('kam', WITH_KAM)
+    check_menu(m)
     m.job('uninstall', BY_HAND + UNINSTALL + NO_ENTRY)
 
 
+def case_mbr(m: Machine) -> None:
+    """The root file system alone on an MBR disk."""
+    volume = m.path('root.img')
+    os.rename(os.path.join(m.work, 'root.img'), volume)
+    fstab = m.path('fstab')
+    with open(fstab, 'w', encoding='ascii') as f:
+        f.write(f'UUID={m.a.root_uuid} / ext4 rw,errors=remount-ro 0 1\n')
+    debugfs = os.path.join(m.a.e2fsprogs, 'debugfs')
+    run([debugfs, '-w', '-R', 'rm /etc/fstab', volume])
+    run([debugfs, '-w', '-R', f'write {fstab} /etc/fstab', volume])
+    m.disk = m.path('disk.img')
+    size = os.path.getsize(volume)
+    entry = struct.pack('<B3sB3sII', 0x80, b'\xff' * 3, 0x83, b'\xff' * 3,
+                        2048, size // SECTOR)
+    with open(m.disk, 'wb') as f:
+        f.write(bytes(446) + entry + bytes(48) + b'\x55\xaa')
+    run(['dd', f'if={volume}', f'of={m.disk}', 'bs=1048576', 'seek=1',
+         'conv=notrunc'])
+    os.remove(volume)
+    m.format = 'raw'
+    m.root = f'UUID={m.a.root_uuid}'
+    m.job('setup', SETUP.replace(MOUNT_ESP, '') + GRUB_ON_MBR, direct=True)
+    m.job('install', options_line(m) + TAKEN_OVER + HOOKS)
+    m.boot('kam', WITH_KAM)
+    m.job('uninstall', BY_HAND + UNINSTALL)
+    m.boot('grub', WITH_GRUB)
+
+
 CASES: Dict[str, Callable[[Machine], None]] = {
-    'bios': case_bios, 'uefi': case_uefi, 'refuse': case_refuse,
+    'mbr': case_mbr, 'bios': case_bios, 'uefi': case_uefi, 'refuse': case_refuse,
     'secboot': case_secboot}
 
 
@@ -379,21 +486,35 @@ def parse_args() -> argparse.Namespace:
     return a
 
 
+def copy_volume(image: str, kind: uuid.UUID, path: str) -> str:
+    """Copy the partition of this type to path and return its ID."""
+    first, count, name = partition(image, kind)
+    if count:
+        run(['dd', f'if={image}', f'of={path}', 'bs=512', f'skip={first}',
+             f'count={count}'])
+    return name
+
+
 def prepare(a: argparse.Namespace, work: str) -> None:
     """The kernel of the image, for starts without a boot loader."""
-    first, count, a.root = root_partition(a.image)
-    volume = os.path.join(work, 'root.img')
-    run(['dd', f'if={a.image}', f'of={volume}', 'bs=512', f'skip={first}',
-         f'count={count}'])
+    root, boot = (os.path.join(work, n) for n in ('root.img', 'boot.img'))
+    a.root = copy_volume(a.image, ROOT_TYPE, root)
+    if not a.root:
+        raise Failed('the image has no x86-64 root partition')
+    own_boot = copy_volume(a.image, BOOT_TYPE, boot)
+    volume, where = (boot, '') if own_boot else (root, '/boot')
     debugfs = os.path.join(a.e2fsprogs, 'debugfs')
-    names = run([debugfs, '-R', 'ls -p /boot', volume])
+    names = run([debugfs, '-R', f'ls -p {where}/', volume])
     for kind, out in (('vmlinuz', 'vmlinuz'), ('initrd.img', 'initrd')):
         hit = re.search(rf'/({re.escape(kind)}-[^/]+)/', names)
         if not hit:
             raise Failed(f'the image has no {kind} in /boot')
-        run([debugfs, '-R',
-             f'dump /boot/{hit.group(1)} {os.path.join(work, out)}', volume])
-    os.remove(volume)
+        run([debugfs, '-R', f'dump {where}/{hit.group(1)} '
+             f'{os.path.join(work, out)}', volume])
+    head = run([os.path.join(a.e2fsprogs, 'dumpe2fs'), '-h', root])
+    a.root_uuid = re.findall(r'Filesystem UUID:\s+(\S+)', head)[0]
+    if own_boot:
+        os.remove(boot)
 
 
 def run_case(a: argparse.Namespace, work: str, name: str) -> bool:

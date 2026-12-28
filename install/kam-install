@@ -24,6 +24,8 @@ SAVED_STAGE2=$STATE_DIR/stage2.kam
 CMDLINE=/etc/kernel/cmdline
 MARK='# Written by kam-install. Changes get lost at the next kernel update.'
 SB_VAR=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+# shim leaves this variable to the system that it started.
+SHIM_VAR=/sys/firmware/efi/efivars/MokListRT-605dab50-e046-4300-abb6-3dd810dd8b23
 
 MBR_CODE=440      # the disk signature and the partition table follow
 STAGE2_LBA_AT=432 # in mbr.bin
@@ -224,6 +226,8 @@ remove_entries() {
         is_ours "$e_old" || continue
         rm -f "$e_old"
     done
+    # Both stay when something else is in them.
+    rmdir /boot/loader/entries /boot/loader 2>/dev/null || true
 }
 
 # KAM must have something to start before it becomes the boot loader.
@@ -422,7 +426,11 @@ find_shim() {
     for MOKM in "/usr/lib/shim/mm$ARCH.efi.signed" "/usr/lib/shim/mm$ARCH.efi"; do
         [ ! -f "$SHIM" ] || [ ! -f "$MOKM" ] || return 0
     done
-    die "Secure Boot is on and shim is missing. Install the package shim-signed (Fedora: shim-$ARCH) first"
+    # The shim of Debian comes with KAM. It trusts the kernels of Debian only.
+    SHIM=$FILES/shim/shim$ARCH.efi MOKM=$FILES/shim/mm$ARCH.efi
+    [ -f "$SHIM" ] && [ -f "$MOKM" ] ||
+        die "Secure Boot is on and shim is missing"
+    say "this system has no shim, KAM uses the one of Debian. Kernels that Debian did not sign must be signed with $KEY"
 }
 
 make_key() {
@@ -497,11 +505,16 @@ ask_for_key() {
         say "Choose a password now. The next start asks for it."
         mokutil --import "$CER"
     fi || die "the key cannot be handed to shim"
-    add_boot_entry --create-only
-    efibootmgr -q --bootnext "$NUMBER"
+    # The question comes from shim. When shim is not a part of the usual start,
+    # the next start has to go through the one of KAM.
+    if [ ! -f "$SHIM_VAR" ]; then
+        add_boot_entry --create-only
+        efibootmgr -q --bootnext "$NUMBER"
+    fi
     put phase key
-    say "Restart now. Select: Enroll MOK, Continue, Yes, then type the password."
-    say "Then run 'kam-install install' again. Until then this computer starts as before."
+    say "Restart now and press a key within 10 seconds when the blue screen comes."
+    say "Select: Enroll MOK, Continue, Yes, then type the password."
+    say "Then run 'kam-install install' again. Until then the boot order stays as it is."
 }
 
 plan_uefi() {
@@ -544,6 +557,11 @@ uninstall_uefi() {
     done
     rmdir "$ESP/EFI/KAM" 2>/dev/null || true
     say "the boot entry of KAM is gone, the next one starts"
+    if [ "$(get phase)" = key ]; then
+        mokutil --revoke-import || die "shim still has the request for the key"
+    elif [ -f "$CER" ]; then
+        say "the key of KAM stays known to shim. To remove it: mokutil --delete $CER"
+    fi
 }
 
 # ---------------- commands ----------------
