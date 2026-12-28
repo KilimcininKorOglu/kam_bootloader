@@ -25,6 +25,13 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
+# The menu shows it, and the packages have it in their names.
+VERSION ?= $(shell cat VERSION)
+$(BUILD)/menu_x64.o $(BUILD)/menu_aa64.o $(BUILD)/menu_bios.o: VERSION
+$(BUILD)/menu_x64.o $(BUILD)/menu_aa64.o: \
+  CFLAGS += -DKAM_VERSION='"$(VERSION)"'
+$(BUILD)/menu_bios.o: BCFLAGS += -DKAM_VERSION='"$(VERSION)"'
+
 include third_party.mk
 
 .PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-bios-highram test-bios-linux test-bios-badlinux test-linux-real-bios test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
@@ -81,8 +88,8 @@ check-uefi:
 # src/bios is x86-only by design, hence absent from the aa64 list.
 # clang-cl is clang in cl mode; Debian and Ubuntu install no plain clang-cl.
 CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
-CL_X64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) --target=x86_64-windows
-CL_AA64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) --target=aarch64-windows
+CL_X64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) '/DKAM_VERSION="0"' --target=x86_64-windows
+CL_AA64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) '/DKAM_VERSION="0"' --target=aarch64-windows
 CL_SRCS_X64 := $(wildcard src/uefi/*.c src/core/*.c src/bios/*.c) \
                src/linux/vmlinuz.c
 CL_SRCS_AA64 := $(wildcard src/uefi/*.c src/core/*.c) \
@@ -403,15 +410,22 @@ $(BUILD)/esp_menu_aa64.img: uefi-aa64 kernel-aa64 hello-aa64 $(BUILD)/testcfg-me
 	  --extra $(BUILD)/HELLOAA64.EFI:KAM/HELLO.EFI \
 	  --extra $(BUILD)/testcfg-menu.ini:KAM/KAM.INI
 
+# The first row of the menu names the version in the file VERSION.
+shows_version = grep -a -q -E \
+	  "KAM $$(sed 's/[.]/[.]/g' VERSION)([^0-9.]|$$)" $(1) || \
+	  (echo "FAIL: the menu does not show the version"; exit 1)
+
 test-menu-x64: $(BUILD)/esp_menu_x64.img
 	python3 tools/expect_boot.py $(BUILD)/test_menu_x64.log 60 $(MENU_STEPS) -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_menu_x64.img -nographic -net none
+	$(call shows_version,$(BUILD)/test_menu_x64.log)
 
 test-menu-aa64: $(BUILD)/esp_menu_aa64.img
 	python3 tools/expect_boot.py $(BUILD)/test_menu_aa64.log 90 $(MENU_STEPS) -- \
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_menu_aa64.img -nographic -net none -device ramfb
+	$(call shows_version,$(BUILD)/test_menu_aa64.log)
 
 $(BUILD)/esp_other.img: $(BUILD)/HELLO2X64.EFI
 	python3 tools/mkesp.py --out $@ --force --sectors 16384 --x64 $(BUILD)/HELLO2X64.EFI
@@ -465,7 +479,7 @@ complexity:
 # --- Host unit tests (pure logic + image structure, no firmware)
 # What every host test is linked with.
 CORE_SRCS := $(wildcard src/core/*.c)
-CORE_LINK := -I include $(THIRD_INC) $(CORE_SRCS) $(THIRD_HOST)
+CORE_LINK := -DKAM_VERSION='"$(VERSION)"' -I include $(THIRD_INC) $(CORE_SRCS) $(THIRD_HOST)
 UNIT_SRCS := tests/unittest.c src/uefi/iso.c
 $(BUILD)/unittest: $(UNIT_SRCS) $(CORE_SRCS) $(THIRD_HOST) include/kam/*.h
 	cc $(CORE_LINK) $(UNIT_SRCS) -o $@ \
@@ -852,6 +866,7 @@ test-bios-menu: $(BIOS_PARTS) $(BUILD)/testcfg-menu.ini
 	python3 tools/expect_boot.py $(BUILD)/test_bios_menu.log 40 $(MENU_STEPS) -- \
 	  qemu-system-x86_64 -drive format=raw,file=$(BUILD)/bios_menu.img \
 	  -nographic -net none
+	$(call shows_version,$(BUILD)/test_bios_menu.log)
 
 # A kernel over 128KB under a long file name.
 test-bios-bigfile: $(BIOS_PARTS) $(BUILD)/kernel-big.elf $(BUILD)/testcfg-big.ini

@@ -44,8 +44,7 @@ licenses: $(SHIM)/doc/copyright
 	  --third-party third_party --add shim $(SHIM_VERSION) $<
 .PHONY: licenses
 
-# --- Packages for Linux: make packages VERSION=0.5. The rpm needs rpmbuild.
-VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | tr -d v)
+# --- Packages for Linux: make packages. The rpm needs rpmbuild.
 PKG := $(BUILD)/packages
 packages-deb: uefi-x64 uefi-aa64 $(BUILD)/mbr.bin $(BUILD)/stage2.bin \
   $(SHIM)/shimx64.efi.signed $(SHIM)/shimaa64.efi.signed licenses

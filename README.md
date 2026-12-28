@@ -39,7 +39,8 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   128 entries, command lines of up to 4095 characters.
 - The menu marks the entry that was started last and the one before it. A
   submenu starts each Linux kernel in recovery mode.
-- Colors and a logo for the menu, set in `KAM.INI`.
+- Colors and a logo for the menu, set in `KAM.INI`. The first row of the menu
+  names the version of KAM.
 - An in-memory boot log mirrored to ConOut and flushed to
   `KAM/BOOT.LOG`. The password gate logs only outcomes, never secrets.
 

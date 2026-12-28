@@ -279,7 +279,7 @@ static void kam_draw_status(const kam_screen_t *scr, kam_usize def,
 
 static void kam_draw_frame(const kam_screen_t *scr, const char *notice) {
     scr->clear(scr->ctx);
-    kam_print(scr, 0, "KAM");
+    kam_print(scr, 0, "KAM " KAM_VERSION);
     kam_print(scr, scr->rows - 2,
               "Up/Down and Enter, or the key of an entry. e: edit. Esc: back.");
     if (notice[0])

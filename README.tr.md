@@ -44,7 +44,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   128 girdi ve 4095 karaktere kadar komut satırı.
 - Menü, son başlatılan girdiyi ve ondan öncekini işaretler. Bir alt menü,
   her Linux çekirdeğini kurtarma modunda başlatır.
-- Menünün renkleri ve logosu `KAM.INI` dosyasından ayarlanır.
+- Menünün renkleri ve logosu `KAM.INI` dosyasından ayarlanır. Menünün ilk
+  satırında KAM'ın sürümü yazar.
 - Bellek içi açılış günlüğü ConOut'a yansıtılır ve `KAM/BOOT.LOG`
   dosyasına yazılır. Parola denetimi yalnızca sonucu günlüğe yazar,
   parolanın kendisini asla yazmaz.
