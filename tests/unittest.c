@@ -22,16 +22,30 @@ static int fails;
         }                                                                  \
     } while (0)
 
-static void put_noop(const char *s) {
-    (void)s;
+/* Text printed by the module under test. */
+static char out_text[4096];
+static kam_usize out_len;
+
+static void out_reset(void) {
+    out_len = 0;
+    out_text[0] = 0;
 }
 
-static void putc_noop(char c) {
-    (void)c;
+static void out_putc(char c) {
+    if (out_len + 1 < sizeof(out_text))
+        out_text[out_len++] = c;
+    out_text[out_len] = 0;
 }
 
-static void putu_noop(kam_u64 v) {
-    (void)v;
+static void out_puts(const char *s) {
+    while (*s)
+        out_putc(*s++);
+}
+
+static void out_putu(kam_u64 v) {
+    char tmp[24];
+    snprintf(tmp, sizeof(tmp), "%llu", v);
+    out_puts(tmp);
 }
 
 static void test_sha(void) {
@@ -86,12 +100,25 @@ static void elf_img(kam_u8 *b, kam_usize n, int good) {
     b[128] = 'K';
 }
 
+static void test_elf_commit(const kam_u8 *img) {
+    static kam_u8 mem[64];
+    kam_seg_t seg;
+    memset(mem, 0xCC, sizeof(mem));
+    seg.paddr = (kam_u64)(kam_usize)(mem + 16);
+    seg.filesz = 16;
+    seg.memsz = 32;
+    seg.offset = 128;
+    kam_elf_commit(img, &seg, 1);
+    CHECK(mem[16] == 'K');
+    CHECK(mem[32] == 0 && mem[47] == 0);
+    CHECK(mem[15] == 0xCC && mem[48] == 0xCC);
+}
+
 static void test_elf(void) {
     kam_u8 img[256];
     kam_seg_t segs[KAM_ELF_MAXSEG];
     kam_usize nseg = 0;
     kam_u64 e;
-    kam_u8 mem[0x100020];
 
     elf_img(img, sizeof(img), 1);
     e = kam_elf_prepare(img, sizeof(img), segs, &nseg);
@@ -99,21 +126,7 @@ static void test_elf(void) {
     CHECK(nseg == 1);
     CHECK(segs[0].paddr == 0x100000u);
     CHECK(segs[0].filesz == 16 && segs[0].memsz == 32);
-    for (nseg = 0; nseg < sizeof(mem); nseg++)
-        mem[nseg] = 0xCC;
-    nseg = 0;
-    e = kam_elf_prepare(img, sizeof(img), segs, &nseg);
-    /* commit into a scratch window (low offsets stand in for paddrs) */
-    {
-        kam_seg_t fake[1];
-        fake[0].paddr = (kam_u64)(kam_usize)(mem + 0x20);
-        fake[0].filesz = 16;
-        fake[0].memsz = 32;
-        fake[0].offset = 128;
-        kam_elf_commit(img, fake, 1);
-        CHECK(mem[0x20] == 'K');
-        CHECK(mem[0x20 + 16] == 0 && mem[0x20 + 31] == 0);
-    }
+    test_elf_commit(img);
     elf_img(img, sizeof(img), 0);
     nseg = 0;
     CHECK(kam_elf_prepare(img, sizeof(img), segs, &nseg) == 0);
@@ -181,53 +194,115 @@ static void test_config(void) {
     }
 }
 
-static void test_iso_file(const char *path, int want_ok) {
-    FILE *f = fopen(path, "rb");
-    long n;
-    static kam_u8 img[128 * 1024];
-    int rc;
-    if (!f) {
-        printf("SKIP (missing %s)\n", path);
-        return;
-    }
-    fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0 || n > (long)sizeof(img)) {
-        fclose(f);
-        printf("SKIP (bad size %s)\n", path);
-        return;
-    }
-    if (fread(img, 1, (size_t)n, f) != (size_t)n) {
-        fclose(f);
-        printf("SKIP (read %s)\n", path);
-        return;
-    }
-    fclose(f);
-    rc = kam_iso_boot_report(img, (kam_usize)n, put_noop, putc_noop,
-                             putu_noop);
-    CHECK((rc == 0) == (want_ok != 0));
-    if (want_ok && n > 16 * 2048 + 64) {
-        /* Corrupt the PVD magic and the catalog checksum: must fail. */
-        kam_u8 save = img[16 * 2048 + 1];
-        img[16 * 2048 + 1] = 'X';
-        CHECK(kam_iso_boot_report(img, (kam_usize)n, put_noop, putc_noop,
-                                  putu_noop) != 0);
-        img[16 * 2048 + 1] = save;
-        CHECK(kam_iso_boot_report(img, (kam_usize)n, put_noop, putc_noop,
-                                  putu_noop) == 0);
-    }
+typedef struct iso_mem {
+    const kam_u8 *img;
+    kam_usize size;
+} iso_mem_t;
+
+static int iso_mem_read(void *ctx, kam_u32 lba, kam_u8 *out) {
+    const iso_mem_t *m = (const iso_mem_t *)ctx;
+    if (((kam_u64)lba + 1) * KAM_ISO_SECTOR > m->size)
+        return 1;
+    memcpy(out, m->img + (kam_usize)lba * KAM_ISO_SECTOR, KAM_ISO_SECTOR);
+    return 0;
 }
 
-static char con_text[1024];
-static kam_usize con_len;
+static int iso_report(const kam_u8 *img, kam_usize size) {
+    iso_mem_t mem;
+    kam_iso_io_t io;
+    mem.img = img;
+    mem.size = size;
+    io.read = iso_mem_read;
+    io.ctx = &mem;
+    io.puts = out_puts;
+    io.putc = out_putc;
+    io.putu = out_putu;
+    out_reset();
+    return kam_iso_boot_report(&io);
+}
+
+/* Directory record written from the field table in ECMA-119 9.1. */
+static kam_usize iso_record(kam_u8 *r, kam_u8 flags, const char *name,
+                            kam_u8 nlen) {
+    kam_u8 len = (kam_u8)(33 + nlen + (nlen % 2 == 0));
+    memset(r, 0, len);
+    r[0] = len;
+    r[2] = 18;     /* extent */
+    r[11] = 0x08;  /* data length 2048 */
+    r[25] = flags;
+    r[28] = 1;     /* volume sequence number, little-endian half */
+    r[31] = 1;     /* big-endian half */
+    r[32] = nlen;
+    memcpy(r + 33, name, nlen);
+    return len;
+}
+
+#define ISO_SECTORS 21u
+#define ISO_SEC(img, n) ((img) + (n) * KAM_ISO_SECTOR)
+
+/* A volume written from ECMA-119 (PVD, records) and El Torito. */
+static void iso_img(kam_u8 *img, kam_u8 platform) {
+    kam_u8 *pvd = ISO_SEC(img, 16), *br = ISO_SEC(img, 17);
+    kam_u8 *dir = ISO_SEC(img, 18), *cat = ISO_SEC(img, 19);
+    kam_u32 sum = 0, i;
+    memset(img, 0, ISO_SECTORS * KAM_ISO_SECTOR);
+    memcpy(pvd, "\x01" "CD001\x01", 7);
+    pvd[129] = 0x08; /* block size 2048, both byte orders */
+    pvd[130] = 0x08;
+    iso_record(pvd + 156, 2, "\0", 1);
+    memcpy(br + 1, "CD001\x01" "EL TORITO SPECIFICATION", 29);
+    br[71] = 19;
+    dir += iso_record(dir, 2, "\0", 1);
+    dir += iso_record(dir, 2, "\1", 1);
+    dir += iso_record(dir, 2, "BOOT", 4);
+    iso_record(dir, 0, "README.MD;1", 11);
+    cat[0] = 1;
+    cat[1] = platform;
+    cat[30] = 0x55;
+    cat[31] = 0xAA;
+    for (i = 0; i < 32; i += 2)
+        sum += (kam_u32)cat[i] | ((kam_u32)cat[i + 1] << 8);
+    cat[28] = (kam_u8)(0u - sum);
+    cat[29] = (kam_u8)((0u - sum) >> 8);
+    cat[32] = 0x88;
+    cat[38] = 4;  /* sector count */
+    cat[40] = 20; /* boot image LBA */
+}
+
+static void test_iso(void) {
+    static kam_u8 img[ISO_SECTORS * KAM_ISO_SECTOR];
+    kam_u8 *file = ISO_SEC(img, 18) + 34 + 34 + 38;
+
+    iso_img(img, 0);
+    CHECK(iso_report(img, sizeof(img)) == 0);
+    CHECK(strstr(out_text, "ISO file: README.MD\n") != NULL);
+    CHECK(strstr(out_text, "ISO file: BOOT") == NULL); /* a directory */
+    CHECK(strstr(out_text, "sectors 4 at 20\n") != NULL);
+    iso_img(img, 0xEF); /* UEFI-only media */
+    CHECK(iso_report(img, sizeof(img)) == 0);
+
+    CHECK(iso_report(img, sizeof(img) - 1) != 0); /* boot image cut off */
+    file[32] = 200; /* name longer than its record */
+    CHECK(iso_report(img, sizeof(img)) != 0);
+    iso_img(img, 0);
+    file[0] = 20; /* record shorter than its fixed part */
+    CHECK(iso_report(img, sizeof(img)) != 0);
+    iso_img(img, 0);
+    ISO_SEC(img, 16)[1] = 'X';
+    CHECK(iso_report(img, sizeof(img)) != 0);
+    iso_img(img, 0);
+    ISO_SEC(img, 19)[28] ^= 1; /* catalog checksum */
+    CHECK(iso_report(img, sizeof(img)) != 0);
+    iso_img(img, 0);
+    ISO_SEC(img, 17)[74] = 0xFF; /* catalog far outside the image */
+    CHECK(iso_report(img, sizeof(img)) != 0);
+}
 
 static kam_status_t con_capture(struct kam_simple_text_out *self,
                                 const kam_char16 *s) {
     (void)self;
-    while (*s && con_len + 1 < sizeof(con_text))
-        con_text[con_len++] = (char)*s++;
-    con_text[con_len] = 0;
+    while (*s)
+        out_putc((char)*s++);
     return KAM_EFI_SUCCESS;
 }
 
@@ -248,13 +323,13 @@ static void test_console(void) {
         in[n + 1] = 0;
         memset(want, 'x', n);
         memcpy(want + n, "\r\n", 3);
-        con_len = 0;
+        out_reset();
         kam_puts(&st, in);
-        CHECK(strcmp(con_text, want) == 0);
+        CHECK(strcmp(out_text, want) == 0);
     }
-    con_len = 0;
+    out_reset();
     kam_puts(&st, "\na\n\nb");
-    CHECK(strcmp(con_text, "\r\na\r\n\r\nb") == 0);
+    CHECK(strcmp(out_text, "\r\na\r\n\r\nb") == 0);
 }
 
 int main(void) {
@@ -262,7 +337,7 @@ int main(void) {
     test_sha();
     test_elf();
     test_config();
-    test_iso_file("build/test.iso", 1);
+    test_iso();
     if (fails == 0)
         printf("unittest: all passed\n");
     else

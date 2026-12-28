@@ -104,5 +104,26 @@ class FatImageTest(unittest.TestCase):
         self.assertIn('KAM/A.BIN', r.stdout)
 
 
+class IsoImageTest(unittest.TestCase):
+    def test_directory_record_layout(self) -> None:
+        # ECMA-119 9.1: volume sequence number at offset 28, name length at
+        # 32, name at 33. 8.4.12: the PVD gives the logical block size.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'out.iso')
+            r = tool('mkiso.py', '--out', path)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(path, 'rb') as f:
+                d = f.read()
+            listing = tool('isoinfo.py', path)
+        self.assertEqual(d[16 * 2048 + 128:16 * 2048 + 132], b'\x00\x08\x08\x00')
+        root = 20 * 2048
+        self.assertEqual((d[root], d[root + 32], d[root + 33]), (34, 1, 0))
+        rec = d[root + 68:root + 68 + 44]
+        self.assertEqual(rec[0], 44)
+        self.assertEqual(rec[28:32], b'\x01\x00\x00\x01')
+        self.assertEqual(rec[32:44], b'\x0bHELLO.TXT;1')
+        self.assertIn('HELLO.TXT lba=22 size=14', listing.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

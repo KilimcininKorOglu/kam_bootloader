@@ -326,39 +326,44 @@ static void kam_password_gate(kam_system_table_t *st) {
     kam_raw_halt();
 }
 
-/* ISO probe: read the file, verify volume + catalog, report. */
-static void kam_thunk_puts(const char *s) {
-    kam_log(s);
-}
-
-static void kam_thunk_putc(char c) {
+static void kam_log_char(char c) {
     char tmp[2] = {c, 0};
     kam_log(tmp);
 }
 
-static void kam_thunk_putu(kam_u64 v) {
-    kam_log_u64(v);
+static int kam_iso_read_sector(void *ctx, kam_u32 lba, kam_u8 *out) {
+    kam_file_proto_t *f = (kam_file_proto_t *)ctx;
+    kam_usize size = KAM_ISO_SECTOR;
+    if (KAM_EFI_ERROR(f->setpos(f, (kam_u64)lba * KAM_ISO_SECTOR)) ||
+        KAM_EFI_ERROR(f->read(f, &size, out)))
+        return 1;
+    return size != KAM_ISO_SECTOR;
 }
 
-/* ISO probe: read the file, verify volume + catalog, report. */
-static kam_status_t kam_boot_iso(kam_boot_services_t *bs,
-                                 kam_file_proto_t *root,
+/* ISO probe: verify volume + catalog sector by sector, report. */
+static kam_status_t kam_boot_iso(kam_file_proto_t *root,
                                  const kam_char16 *path) {
-    kam_u8 *img = 0;
-    kam_usize size = 0;
+    kam_file_proto_t *f = 0;
+    kam_iso_io_t io;
     kam_status_t s;
 
-    s = kam_read_file(bs, root, path, &img, &size);
-    if (KAM_EFI_ERROR(s)) {
+    s = root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
+    if (KAM_EFI_ERROR(s) || !f) {
         kam_log("KAM: iso file missing\n");
-        return s;
+        return KAM_EFI_NOT_FOUND;
     }
-    if (kam_iso_boot_report(img, size, kam_thunk_puts, kam_thunk_putc,
-                            kam_thunk_putu)) {
+    io.read = kam_iso_read_sector;
+    io.ctx = f;
+    io.puts = kam_log;
+    io.putc = kam_log_char;
+    io.putu = kam_log_u64;
+    s = KAM_EFI_SUCCESS;
+    if (kam_iso_boot_report(&io)) {
         kam_log("KAM: bad ISO image\n");
-        return KAM_EFI_UNSUPPORTED;
+        s = KAM_EFI_UNSUPPORTED;
     }
-    return KAM_EFI_SUCCESS;
+    f->close(f);
+    return s;
 }
 
 /* ELF direct-boot: map, load, ExitBootServices, jump. Never returns. */
@@ -730,7 +735,7 @@ kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
         kam_log("KAM: probing ");
         kam_put_path(st, kam_cfg.entries[sel].path);
         kam_log("\n");
-        s = kam_boot_iso(bs, root, kam_cfg.entries[sel].path);
+        s = kam_boot_iso(root, kam_cfg.entries[sel].path);
         kam_log("KAM: iso probe returned\n");
         kam_log_flush(bs, root);
         return s;

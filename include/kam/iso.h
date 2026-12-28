@@ -1,18 +1,24 @@
 #ifndef KAM_ISO_H
 #define KAM_ISO_H
 
-/* Read-only ISO9660 + El Torito probe. Parses a resident image (already
- * read into RAM), reports the volume layout through caller callbacks,
- * returns 0 on a conforming image. */
+/* Read-only ISO9660 (ECMA-119) + El Torito probe. Reads one sector at a
+ * time through the caller, so the image size does not matter. Lists the
+ * files of the root directory and describes the boot entry. */
 
 #include "types.h"
 
-typedef void (*kam_iso_puts)(const char *s);
-typedef void (*kam_iso_putc)(char c);
-typedef void (*kam_iso_putu)(kam_u64 v);
+#define KAM_ISO_SECTOR 2048u
 
-int kam_iso_boot_report(const kam_u8 *img, kam_usize size,
-                        kam_iso_puts puts, kam_iso_putc putc,
-                        kam_iso_putu putu);
+typedef struct kam_iso_io {
+    /* Read sector lba into out (KAM_ISO_SECTOR bytes). 0 = ok. */
+    int (*read)(void *ctx, kam_u32 lba, kam_u8 *out);
+    void *ctx;
+    void (*puts)(const char *s);
+    void (*putc)(char c);
+    void (*putu)(kam_u64 v);
+} kam_iso_io_t;
+
+/* 0 = readable volume with a bootable El Torito entry. */
+int kam_iso_boot_report(const kam_iso_io_t *io);
 
 #endif
