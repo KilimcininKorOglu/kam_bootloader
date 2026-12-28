@@ -9,4 +9,8 @@
 void kam_bios_bls(kam_fs_t *fs, const char *volume, kam_u32 vol,
                   kam_list_t *list);
 
+/* Find base + path. MISSING also when that is too long for a path. */
+kam_fs_status_t kam_bios_find(kam_fs_t *fs, const char *base, const char *path,
+                              kam_node_t *node);
+
 #endif

@@ -25,6 +25,8 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
+include third_party.mk
+
 .PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-bios-highram test-bios-linux test-bios-badlinux test-linux-real-bios test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
@@ -43,6 +45,8 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-fsboot-x64 test-fsboot-aa64 test-bios-fsboot \
+  test-subvol-x64 test-subvol-aa64 test-bios-subvol \
+  test-twodisks-x64 test-twodisks-aa64 test-bios-twodisks \
   test-bios-cfgvol test-bios-home test-bios-gpt test-bios-core test-bios-highram \
   test-bios-linux test-bios-badlinux \
   test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
@@ -77,8 +81,8 @@ check-uefi:
 # src/bios is x86-only by design, hence absent from the aa64 list.
 # clang-cl is clang in cl mode; Debian and Ubuntu install no plain clang-cl.
 CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
-CL_X64 := $(CLANG_CL) /c /Iinclude --target=x86_64-windows
-CL_AA64 := $(CLANG_CL) /c /Iinclude --target=aarch64-windows
+CL_X64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) --target=x86_64-windows
+CL_AA64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) --target=aarch64-windows
 CL_SRCS_X64 := $(wildcard src/uefi/*.c src/core/*.c src/bios/*.c) \
                src/linux/vmlinuz.c
 CL_SRCS_AA64 := $(wildcard src/uefi/*.c src/core/*.c) \
@@ -119,11 +123,11 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	$(CC_AA64) $(CFLAGS) $< -o $@
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
-                config entries menu sha256 fsdriver fs blk part lvm ext xfs fat \
-                findbls bls version pe edit recovery state remember mem \
+                config entries menu sha256 fsdriver fs blk part lvm ext xfs btrfs \
+                unpack fat findbls bls version pe edit recovery state remember mem \
                 theme bmp paint
-UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
-UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
+UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o) $(THIRD_X64)
+UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o) $(THIRD_AA64)
 
 $(BUILD)/BOOTX64.EFI: $(UEFI_X64_OBJS)
 	@test -x $(LD_LLD) || (echo "ld.lld missing: brew install lld"; exit 1)
@@ -459,24 +463,27 @@ complexity:
 	@echo "complexity: every function is at 10 or below"
 
 # --- Host unit tests (pure logic + image structure, no firmware)
-UNIT_SRCS := tests/unittest.c src/uefi/iso.c $(wildcard src/core/*.c)
-$(BUILD)/unittest: $(UNIT_SRCS) include/kam/*.h
-	cc -I include $(UNIT_SRCS) -o $@ \
+# What every host test is linked with.
+CORE_SRCS := $(wildcard src/core/*.c)
+CORE_LINK := -I include $(THIRD_INC) $(CORE_SRCS) $(THIRD_HOST)
+UNIT_SRCS := tests/unittest.c src/uefi/iso.c
+$(BUILD)/unittest: $(UNIT_SRCS) $(CORE_SRCS) $(THIRD_HOST) include/kam/*.h
+	cc $(CORE_LINK) $(UNIT_SRCS) -o $@ \
 	  -g -fsanitize=address -fno-sanitize-recover=all -Wall -Wextra
 
-$(BUILD)/unit_bls: tests/unit_bls.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+$(BUILD)/unit_bls: tests/unit_bls.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	cc -I include tests/unit_bls.c $(wildcard src/core/*.c) -o $@ \
+	cc $(CORE_LINK) tests/unit_bls.c -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
-$(BUILD)/unit_state: tests/unit_state.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+$(BUILD)/unit_state: tests/unit_state.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	cc -I include tests/unit_state.c $(wildcard src/core/*.c) -o $@ \
+	cc $(CORE_LINK) tests/unit_state.c -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
-$(BUILD)/unit_theme: tests/unit_theme.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+$(BUILD)/unit_theme: tests/unit_theme.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	cc -I include tests/unit_theme.c $(wildcard src/core/*.c) -o $@ \
+	cc $(CORE_LINK) tests/unit_theme.c -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
 unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls $(BUILD)/unit_state \
@@ -742,8 +749,9 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
-               entries menu sha256 fs blk part lvm ext xfs fat findbls bls version \
-               edit recovery state remember mem theme)
+               entries menu sha256 fs blk part lvm ext xfs btrfs unpack fat findbls bls \
+               version \
+               edit recovery state remember mem theme) $(THIRD_BIOS)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)

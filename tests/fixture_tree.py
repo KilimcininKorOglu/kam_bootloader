@@ -5,7 +5,7 @@ Linux writes this tree to the images (tests/mkfixtures.py), and the tests
 write it to a directory of the host to know what has to be there. So the
 content must be the same on every machine. It also has to pack well: the
 images are in the repository.
-Usage: fixture_tree.py DIRECTORY full|small|boot|lv
+Usage: fixture_tree.py DIRECTORY full|small|boot|lv|packed|system
        fixture_tree.py PARTITION wraps
 """
 import os
@@ -119,6 +119,33 @@ def make_lv(root: str) -> None:
     write(root, 'boot/one', b'x')
 
 
+def make_packed(root: str) -> None:
+    """Text of every size class that btrfs packs: in the item, one sector,
+    more than one extent of 128KB, and data that does not pack at all."""
+    rnd = random.Random(9)
+    lines = [b'%06d %s\n' % (i, b'kernel option ' * (i % 5)) for i in
+             range(60000)]
+    write(root, 'text', b''.join(lines))
+    write(root, 'inline', b'title KAM\n' * 150)
+    write(root, 'sector', b''.join(lines[:100]))
+    write(root, 'noise', rnd.randbytes(150000))
+    # Pieces that pack well and pieces that do not, in one extent.
+    write(root, 'mixed', b''.join(
+        rnd.randbytes(3000) + bytes([65 + i % 26]) * 5000 for i in range(40)))
+    write(root, 'zeros', bytes(300000))
+    write(root, 'far', b''.join(rnd.choice(lines[:9000]) for _ in
+                                range(12000)))
+
+
+def make_system(root: str) -> None:
+    """The root of a Linux system in a subvolume. Links that start with "/"
+    mean this root, not the top of the volume."""
+    write(root, 'boot/vmlinuz-6.12.1', b'kernel of the system\n' * 1000)
+    write(root, 'boot/one', b'x')
+    os.symlink('/boot/one', os.path.join(root, 'absolute'))
+    os.symlink('boot/vmlinuz-6.12.1', os.path.join(root, 'vmlinuz'))
+
+
 def wraps(device: str) -> bool:
     """The text of an LVM group goes over the end of its area."""
     with open(device, 'rb') as f:
@@ -128,7 +155,7 @@ def wraps(device: str) -> bool:
 
 
 TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot,
-         'lv': make_lv}
+         'lv': make_lv, 'packed': make_packed, 'system': make_system}
 
 if __name__ == '__main__':
     if sys.argv[2] == 'wraps':

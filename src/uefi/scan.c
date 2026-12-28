@@ -5,6 +5,7 @@
 
 #include "kam/scan.h"
 #include "kam/devpath.h"
+#include "kam/fs.h" /* kam_utf16 */
 #include "kam/fsdriver.h"
 #include "kam/menu.h"
 
@@ -216,14 +217,38 @@ static void kam_walk(kam_scan_job_t *j, kam_file_proto_t *dir,
     }
 }
 
+/* One pass below a directory where a Linux system may be. */
+static void kam_scan_below(kam_scan_job_t *j, kam_file_proto_t *root,
+                           const char *system) {
+    kam_char16 prefix[KAM_PATH_CHARS];
+    kam_file_proto_t *dir = 0;
+    kam_usize i;
+    if (!kam_utf16(prefix, KAM_PATH_CHARS, system))
+        return;
+    for (i = 0; prefix[i]; i++) {
+        if (prefix[i] == '/')
+            prefix[i] = '\\';
+    }
+    if (i == 0) {
+        if (!KAM_EFI_ERROR(root->setpos(root, 0)))
+            kam_walk(j, root, prefix, 0);
+        return;
+    }
+    if (KAM_EFI_ERROR(root->open(root, &dir, prefix, KAM_EFI_FILE_MODE_READ,
+                                 0)))
+        return;
+    kam_walk(j, dir, prefix, 0);
+    dir->close(dir);
+}
+
 static void kam_scan_files(kam_boot_services_t *bs, kam_scan_job_t *j,
                            kam_file_proto_t *root) {
-    static const kam_char16 empty[1] = {0};
+    char system[KAM_PATH_CHARS];
     j->system = kam_fsdrv_owns(bs, j->dev);
     for (j->pass = 0; j->pass < KAM_SCAN_PASSES; j->pass++) {
-        if (KAM_EFI_ERROR(root->setpos(root, 0)))
-            break;
-        kam_walk(j, root, empty, 0);
+        kam_u64 pos = 0;
+        while (kam_fsdrv_system(bs, j->dev, &pos, system, sizeof(system)))
+            kam_scan_below(j, root, system);
     }
 }
 
@@ -238,6 +263,8 @@ static int kam_same_disk(kam_boot_services_t *bs, kam_handle_t a,
 static void kam_scan_bls(kam_boot_services_t *bs, kam_scan_job_t *j,
                          kam_file_proto_t *root) {
     kam_bls_src_t src = {0};
+    char system[KAM_PATH_CHARS];
+    kam_u64 pos = 0;
     src.list = j->list;
     src.arch = KAM_BLS_ARCH;
     src.efi = 1;
@@ -245,7 +272,8 @@ static void kam_scan_bls(kam_boot_services_t *bs, kam_scan_job_t *j,
     src.dev = j->dev;
     src.volume = "";
     src.vol = j->vol;
-    kam_bls_volume(root, &src);
+    while (kam_fsdrv_system(bs, j->dev, &pos, system, sizeof(system)))
+        kam_bls_volume(root, system, &src);
 }
 
 typedef void (*kam_scan_fn)(kam_boot_services_t *bs, kam_scan_job_t *j,

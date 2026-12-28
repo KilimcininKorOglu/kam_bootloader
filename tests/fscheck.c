@@ -7,6 +7,9 @@
  * fscheck IMAGE fuzz SEED RUNS  damage the metadata at random and walk the
  *                               image again: it may fail, but it must end
  *                               and stay inside of its buffers
+ * fscheck IMAGE systems         where a Linux system may be on the volume
+ * fscheck DISK btrfs            the files of every btrfs volume on the
+ *                               partitions of a disk
  * fscheck DISK lvm              the files of every logical volume on the
  *                               partitions of a disk
  * fscheck DISK lvmfuzz SEED RUNS  the same with a damaged description of
@@ -19,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "kam/btrfs.h"
 #include "kam/fs.h"
 #include "kam/lvm.h"
 #include "kam/part.h"
@@ -387,6 +391,40 @@ static int run_lvm(image_t *m, int argc, char **argv) {
     return show_groups(m) == 0;
 }
 
+/* ---------------- btrfs ---------------- */
+
+static void systems(void) {
+    char path[64];
+    kam_u64 pos = 0;
+    while (kam_fs_system(&fs, &pos, path, sizeof(path)) == KAM_FS_OK)
+        printf("system \"%s\"\n", path);
+}
+
+/* Two rounds over the partitions, as in the loader. */
+static int run_btrfs(image_t *m) {
+    static kam_blk_t disk;
+    kam_parts_t parts;
+    kam_part_t p;
+    int round, shown = 0;
+    kam_btrfs_reset();
+    kam_blk_init(&disk, image_read, m, 0, m->sectors);
+    for (round = 0; round < 2; round++) {
+        if (!kam_parts_open(&parts, &disk))
+            die("the disk has no partitions");
+        while (kam_parts_next(&parts, &p)) {
+            kam_blk_init(&blk, image_read, m, p.start, p.count);
+            if (round == 0) {
+                kam_btrfs_add(&blk);
+            } else if (kam_fs_mount(&fs, &blk) == KAM_FS_OK) {
+                printf("mount %s uuid=%s\n", fs.type, fs.uuid);
+                walk("", &fs.root, 0);
+                shown++;
+            }
+        }
+    }
+    return shown == 0;
+}
+
 static image_t load(const char *path) {
     image_t m;
     long size = 0;
@@ -416,6 +454,8 @@ static int run_volume(image_t *m, int argc, char **argv) {
         find(argv[3]);
     else if (argc == 4 && strcmp(argv[2], "where") == 0)
         where(m, argv[3]);
+    else if (argc == 3 && strcmp(argv[2], "systems") == 0)
+        systems();
     else
         walk("", &fs.root, 0);
     return 0;
@@ -431,6 +471,11 @@ int main(int argc, char **argv) {
         int failed = run_lvm(&m, argc, argv);
         free(m.data);
         return failed;
+    }
+    if (argc == 3 && strcmp(argv[2], "btrfs") == 0) {
+        s = run_btrfs(&m);
+        free(m.data);
+        return s;
     }
     if (argc == 5 && strcmp(argv[2], "fuzz") == 0) {
         seed = strtoull(argv[3], NULL, 0) | 1;

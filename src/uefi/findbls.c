@@ -183,18 +183,25 @@ static int kam_bls_each(kam_file_proto_t *root, const char *base,
     return 1;
 }
 
-void kam_bls_volume(kam_file_proto_t *root, kam_bls_src_t *src) {
+void kam_bls_volume(kam_file_proto_t *root, const char *system,
+                    kam_bls_src_t *src) {
+    static char base[KAM_BLS_BASES][KAM_BLS_PATH];
     kam_u32 i;
+    for (i = 0; i < KAM_BLS_BASES; i++) {
+        if (!kam_join3(base[i], system, kam_bls_base(i), ""))
+            return;
+    }
     src->env = kam_bls_env;
     for (i = 0; i < KAM_BLS_BASES; i++) {
-        const char *base = kam_bls_base(i);
-        src->env_size = kam_bls_read(kam_bls_open(root, base, KAM_GRUBENV, ""),
-                                     kam_bls_env, sizeof(kam_bls_env));
-        if (kam_bls_each(root, base, KAM_BLS_DIR, ".conf", src, kam_bls_file))
+        src->env_size =
+            kam_bls_read(kam_bls_open(root, base[i], KAM_GRUBENV, ""),
+                         kam_bls_env, sizeof(kam_bls_env));
+        if (kam_bls_each(root, base[i], KAM_BLS_DIR, ".conf", src,
+                         kam_bls_file))
             break;
     }
     for (i = 0; i < KAM_BLS_BASES; i++) {
-        if (kam_bls_each(root, kam_bls_base(i), KAM_UKI_DIR, ".efi", src,
+        if (kam_bls_each(root, base[i], KAM_UKI_DIR, ".efi", src,
                          kam_uki_file))
             break;
     }

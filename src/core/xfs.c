@@ -487,7 +487,7 @@ static int kam_xfs_groups(kam_xfs_t *x, const kam_u8 *s, kam_u64 bytes) {
 
 kam_fs_status_t kam_xfs_mount(kam_fs_t *fs) {
     static const kam_fs_ops_t ops = {kam_xfs_next, kam_xfs_stat, kam_xfs_read,
-                                     kam_xfs_where};
+                                     kam_xfs_where, 0};
     kam_xfs_t *x = &fs->u.xfs;
     kam_u8 s[KAM_XFS_SUPER];
     if (kam_blk_read(fs->blk, 0, s, sizeof(s)) ||

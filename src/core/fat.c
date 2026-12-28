@@ -270,7 +270,7 @@ static kam_fs_status_t kam_fat_where(kam_fs_t *fs, const kam_node_t *node,
 
 kam_fs_status_t kam_fat_mount(kam_fs_t *fs) {
     static const kam_fs_ops_t ops = {kam_fat_dir_next, kam_fat_stat,
-                                     kam_fat_read, kam_fat_where};
+                                     kam_fat_read, kam_fat_where, 0};
     kam_fat_t *f = &fs->u.fat;
     kam_u8 b[KAM_SECTOR];
     if (kam_blk_read(fs->blk, 0, b, sizeof(b)))

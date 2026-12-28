@@ -74,6 +74,77 @@ lvextend -qq -l +100%FREE {0}/system
 mkfs.ext4 -q -U ''' + UUID + ''' /dev/{0}/system
 '''
 
+# mkfs writes the UUID, and the kernel packs the files: every one, also when
+# that saves little.
+BTRFS = f'mkfs.btrfs -q -f -L "my label" -U {UUID}'
+PACK = ('mount -o compress-force={} $D /mnt\n'
+        'python3 /run/job/packages/fixture_tree.py /mnt packed\n'
+        'sync\numount /mnt\n')
+
+# Subvolumes as distributions have them. "system" is in @, which holds one
+# more. The default one is a snapshot below @snapshots.
+BTRFS_SUBVOLS = BTRFS + ''' $D
+mount $D /mnt
+btrfs subvolume create /mnt/@ > /dev/null
+btrfs subvolume create /mnt/@home > /dev/null
+btrfs subvolume create /mnt/@snapshots > /dev/null
+btrfs subvolume create /mnt/@/inner > /dev/null
+python3 /run/job/packages/fixture_tree.py /mnt/@ system
+echo inner > /mnt/@/inner/file
+mkdir -p /mnt/@snapshots/1
+btrfs subvolume snapshot /mnt/@ /mnt/@snapshots/1/snapshot > /dev/null
+echo snapshot > /mnt/@snapshots/1/snapshot/boot/one
+btrfs subvolume set-default /mnt/@snapshots/1/snapshot
+# A part of a file that shares the data of another one, not from its start.
+python3 /run/job/packages/fixture_tree.py /mnt packed
+xfs_io -c 'reflink /mnt/text 409600 0 204800' -f /mnt/shared > /dev/null
+umount /mnt
+'''
+
+# Four partitions as the disks of one volume. The guest has all images at the
+# same time, and Linux wants a UUID for each volume then.
+BTRFS_DISKS = '''
+printf 'label: gpt\\n,130M\\n,130M\\n,130M\\n,130M\\n' | sfdisk -q $D
+udevadm settle
+mkfs.btrfs -q -f -U 0000000{3}-ac30-424a-9c4b-faec4434d234 -d {0} -m {1} \\
+    ${{D}}1 ${{D}}2 ${{D}}3 ${{D}}4
+udevadm settle
+btrfs device scan > /dev/null
+mount -o compress-force={2} ${{D}}1 /mnt
+python3 /run/job/packages/fixture_tree.py /mnt {4}
+umount /mnt
+'''
+
+# A Linux system in the subvolume @ with a boot entry, and a place for one.
+BTRFS_BOOT = BTRFS + ''' $D
+mount $D /mnt
+btrfs subvolume create /mnt/@ > /dev/null
+python3 /run/job/packages/fixture_tree.py /mnt/@ boot
+mkdir -p /mnt/@/boot/loader/entries
+printf '%s\\n' 'title KAM in a subvolume' 'version 6.12.1' \\
+    'linux /@/boot/vmlinuz-6.12.1' 'initrd /@/initrd.img' \\
+    'options kam-test console=ttyS0' > /mnt/@/boot/loader/entries/kam.conf
+umount /mnt
+'''
+# The files of a system in stripes over two disks.
+BTRFS_TWO = '''
+printf 'label: gpt\\n,130M\\n,130M\\n' | sfdisk -q $D
+udevadm settle
+mkfs.btrfs -q -f -U 00000005-ac30-424a-9c4b-faec4434d234 -d raid0 -m raid1 \\
+    ${D}1 ${D}2
+udevadm settle
+btrfs device scan > /dev/null
+mount ${D}1 /mnt
+python3 /run/job/packages/fixture_tree.py /mnt boot
+umount /mnt
+'''
+BTRFS_EMPTY = BTRFS + ''' $D
+mount $D /mnt
+btrfs subvolume create /mnt/@ > /dev/null
+btrfs subvolume create /mnt/@boot > /dev/null
+umount /mnt
+'''
+
 # Name: size in MB, tree, and the commands that make the disk $D.
 IMAGES: Dict[str, Tuple[int, str]] = {
     'xfs-v5': (64, XFS + ' $D\n' + FILL.format('full')),
@@ -85,6 +156,25 @@ IMAGES: Dict[str, Tuple[int, str]] = {
     'xfs-small4': (32, XFS + ',crc=0 $D\n' + FILL.format('small')),
     'xfs-empty': (160, XFS + ' $D\n'),
     'xfs-boot': (32, XFS + ' $D\n' + FILL.format('boot')),
+    'btrfs': (256, BTRFS + ' $D\n' + FILL.format('full')),
+    'btrfs-holes': (256, BTRFS + ' -O ^no-holes -n 4096 $D\n' +
+                    FILL.format('full')),
+    'btrfs-mixed': (128, BTRFS + ' -M -n 4096 $D\n' + FILL.format('small')),
+    'btrfs-zlib': (128, BTRFS + ' -n 32768 $D\n' + PACK.format('zlib')),
+    'btrfs-lzo': (128, BTRFS + ' -n 65536 $D\n' + PACK.format('lzo')),
+    'btrfs-zstd': (128, BTRFS + ' --csum sha256 $D\n' + PACK.format('zstd')),
+    'btrfs-subvols': (128, BTRFS_SUBVOLS),
+    'btrfs-raid0': (528, BTRFS_DISKS.format('raid0', 'raid1', 'zstd', 1,
+                                            'packed')),
+    'btrfs-raid10': (528, BTRFS_DISKS.format('raid10', 'raid10', 'none', 2,
+                                             'lv')),
+    'btrfs-raid1c3': (528, BTRFS_DISKS.format('raid1c3', 'raid1c3', 'lzo', 3,
+                                              'lv')),
+    'btrfs-raid5': (528, BTRFS_DISKS.format('raid5', 'raid1', 'none', 4,
+                                            'lv')),
+    'btrfs-boot': (128, BTRFS_BOOT),
+    'btrfs-two': (264, BTRFS_TWO),
+    'btrfs-empty': (400, BTRFS_EMPTY),
     'lvm': (96, LVM),
     'lvm-boot': (32, LVM_ONE.format('vgboot', 10) +
                  FILL.format('boot').replace('$D', '/dev/vgboot/system') +

@@ -361,7 +361,7 @@ static kam_fs_status_t kam_ext_next(kam_fs_t *fs, const kam_node_t *dir,
 
 kam_fs_status_t kam_ext_mount(kam_fs_t *fs) {
     static const kam_fs_ops_t ops = {kam_ext_next, kam_ext_stat,
-                                     kam_ext_read, kam_ext_where};
+                                     kam_ext_read, kam_ext_where, 0};
     kam_ext_t *e = &fs->u.ext;
     kam_u8 s[0x254];
     if (kam_blk_read(fs->blk, KAM_EXT_SUPER, s, sizeof(s)) ||

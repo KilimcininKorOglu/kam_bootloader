@@ -19,8 +19,9 @@
 #define KAM_INFO_BYTES (KAM_INFO_NAME_OFF + KAM_INFO_NAME_MAX * 2)
 #define KAM_ATTR_DIR 0x10u
 
-/* Add the Linux entries of one volume. */
-void kam_bls_volume(kam_file_proto_t *root, kam_bls_src_t *src);
+/* Add the Linux entries below the directory system ("" = the root). */
+void kam_bls_volume(kam_file_proto_t *root, const char *system,
+                    kam_bls_src_t *src);
 
 typedef enum kam_uki_kind {
     KAM_UKI_NONE, /* another kind of program, or unreadable */

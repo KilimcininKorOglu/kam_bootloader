@@ -6,9 +6,9 @@ EXT_UUID := 15c26993-ac30-424a-9c4b-faec4434d234
 EXT_LABEL := kam-root
 
 # --- The readers on the host, with images of every flavour and damaged ones
-$(BUILD)/fscheck: tests/fscheck.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+$(BUILD)/fscheck: tests/fscheck.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	cc -I include -O1 tests/fscheck.c $(wildcard src/core/*.c) -o $@ \
+	cc $(CORE_LINK) -O1 tests/fscheck.c -o $@ \
 	  -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
 test-fs: $(BUILD)/fscheck
@@ -155,19 +155,26 @@ test-bios-home: $(BIOS_PARTS) $(BUILD)/ext_bioshome.img \
 # --- The other file systems, on images that Linux wrote (tests/mkfixtures.py).
 # UEFI: a Linux system with /vmlinuz and /initrd.img as links into /boot.
 # BIOS: the only \KAM is on that volume too, with a password.
-FS_BOOTS := xfs lvm
+FS_BOOTS := xfs lvm btrfs
 FS_UUID := 5c26993a-ac30-424a-9c4b-faec4434d234
 
-$(BUILD)/testcfg-fs.ini:
+# The system is in this directory of the volume.
+FS_ROOT_btrfs := /@
+
+$(BUILD)/testcfg-fs-%.ini: fstest.mk
 	@mkdir -p $(BUILD)
 	printf '%s\n' 'timeout 3' '[linux]' 'label Linux on another disk' \
-	  'volume $(FS_UUID)' 'path /vmlinuz' 'initrd /initrd.img' \
+	  'volume $(FS_UUID)' 'path $(FS_ROOT_$*)/vmlinuz' \
+	  'initrd $(FS_ROOT_$*)/initrd.img' \
 	  'cmdline kam-test console=ttyS0' > $@
 
+$(BUILD)/testpwd-fs-%.ini: $(BUILD)/testpwd.ini fstest.mk
+	sed 's,^path .*,path $(FS_ROOT_$*)/KAM/KERNEL.ELF,' $< > $@
+
 $(BUILD)/fs_%_x64.img: tests/images/%-boot.img.xz $(BUILD)/vmlinuz-x64.bin \
-  $(BUILD)/kernel-x64.elf $(BUILD)/testpwd.ini
+  $(BUILD)/kernel-x64.elf $(BUILD)/testpwd-fs-%.ini
 	python3 -B tests/fill_image.py $< $@ vmlinuz=$(BUILD)/vmlinuz-x64.bin \
-	  KERNEL.ELF=$(BUILD)/kernel-x64.elf KAM.INI=$(BUILD)/testpwd.ini
+	  KERNEL.ELF=$(BUILD)/kernel-x64.elf KAM.INI=$(BUILD)/testpwd-fs-$*.ini
 
 $(BUILD)/fs_%_aa64.img: tests/images/%-boot.img.xz $(BUILD)/vmlinuz-aa64.bin
 	python3 -B tests/fill_image.py $< $@ vmlinuz=$(BUILD)/vmlinuz-aa64.bin
@@ -181,7 +188,7 @@ FS_QEMU_aa64 = qemu-system-aarch64 -M virt -cpu cortex-a72 -nographic \
 define fs_boot
 	python3 tools/mkesp.py --out $(BUILD)/esp_$(2)_$(1).img --force \
 	  --$(1) $(BUILD)/BOOT$(SB_ARCH_$(1)).EFI --startup-nsh --sectors 32768 \
-	  --extra $(BUILD)/testcfg-fs.ini:KAM/KAM.INI
+	  --extra $(BUILD)/testcfg-fs-$(2).ini:KAM/KAM.INI
 	python3 tools/addpart.py $(BUILD)/esp_$(2)_$(1).img $(BUILD)/fs_$(2)_$(1).img
 	python3 tools/expect_boot.py $(BUILD)/test_$(2)_$(1).log 90 \
 	  'Booting 1 in' '' KAM-LINUX-OK -- $(FS_QEMU_$(1)) \
@@ -191,7 +198,8 @@ endef
 
 test-fsboot-x64: $(FS_BOOTS:%=$(BUILD)/fs_%_x64.img)
 test-fsboot-aa64: $(FS_BOOTS:%=$(BUILD)/fs_%_aa64.img)
-test-fsboot-x64 test-fsboot-aa64: test-fsboot-%: uefi-% $(BUILD)/testcfg-fs.ini
+test-fsboot-x64 test-fsboot-aa64: test-fsboot-%: uefi-% \
+  $(FS_BOOTS:%=$(BUILD)/testcfg-fs-%.ini)
 	$(foreach f,$(FS_BOOTS),$(call fs_boot,$*,$(f)))
 
 define bios_fs_boot
@@ -206,6 +214,63 @@ endef
 test-bios-fsboot: $(BIOS_PARTS) $(FS_BOOTS:%=$(BUILD)/fs_%_x64.img)
 	$(foreach f,$(FS_BOOTS),$(call bios_fs_boot,$(f)))
 
+# --- btrfs: KAM finds the boot entry in the subvolume @ by itself.
+test-subvol-x64 test-subvol-aa64: test-subvol-%: uefi-% \
+  $(BUILD)/fs_btrfs_%.img
+	python3 tools/mkesp.py --out $(BUILD)/esp_subvol_$*.img --force \
+	  --$* $(BUILD)/BOOT$(SB_ARCH_$*).EFI --startup-nsh --sectors 32768
+	python3 tools/addpart.py $(BUILD)/esp_subvol_$*.img \
+	  $(BUILD)/fs_btrfs_$*.img
+	python3 tools/expect_boot.py $(BUILD)/test_subvol_$*.log 90 \
+	  'KAM in a subvolume' '' KAM-LINUX-OK -- $(FS_QEMU_$*) \
+	  -drive format=raw,file=$(BUILD)/esp_subvol_$*.img
+
+test-bios-subvol: $(BIOS_PARTS) $(BUILD)/bzimage.bin
+	python3 -B tests/fill_image.py tests/images/btrfs-boot.img.xz \
+	  $(BUILD)/fs_subvol.img vmlinuz=$(BUILD)/bzimage.bin
+	$(call bios_disk,bios_subvol,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF)
+	python3 tools/addpart.py $(BUILD)/bios_subvol.img $(BUILD)/fs_subvol.img
+	$(call bios_run,bios_subvol,'KAM-LINUX-OK')
+	grep -a -q "KAM in a subvolume" $(BUILD)/test_bios_subvol.log
+
+# --- btrfs in stripes over two disks. On UEFI each member is a disk of its
+# own, on BIOS both are partitions of the boot drive.
+$(BUILD)/testcfg-two.ini: fstest.mk
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 3' '[linux]' 'label Linux on two disks' \
+	  'volume 00000005-ac30-424a-9c4b-faec4434d234' 'path /vmlinuz' \
+	  'initrd /initrd.img' 'cmdline kam-test console=ttyS0' > $@
+
+# $(call two_disks,NAME,KERNEL): NAME_1.img and NAME_2.img. The partitions
+# start at 1MB and have 130MB.
+two_disks = python3 -B tests/fill_image.py tests/images/btrfs-two.img.xz \
+	  $(BUILD)/$(1).img vmlinuz=$(2) && \
+	dd if=$(BUILD)/$(1).img of=$(BUILD)/$(1)_1.img bs=1048576 skip=1 \
+	  count=130 2> /dev/null && \
+	dd if=$(BUILD)/$(1).img of=$(BUILD)/$(1)_2.img bs=1048576 skip=131 \
+	  count=130 2> /dev/null
+
+test-twodisks-x64 test-twodisks-aa64: test-twodisks-%: uefi-% \
+  $(BUILD)/vmlinuz-%.bin $(BUILD)/testcfg-two.ini
+	$(call two_disks,two_$*,$(BUILD)/vmlinuz-$*.bin)
+	python3 tools/mkesp.py --out $(BUILD)/esp_two_$*.img --force \
+	  --$* $(BUILD)/BOOT$(SB_ARCH_$*).EFI --startup-nsh --sectors 32768 \
+	  --extra $(BUILD)/testcfg-two.ini:KAM/KAM.INI
+	python3 tools/expect_boot.py $(BUILD)/test_two_$*.log 90 \
+	  'Booting 1 in' '' KAM-LINUX-OK -- $(FS_QEMU_$*) \
+	  -drive format=raw,file=$(BUILD)/esp_two_$*.img \
+	  -drive format=raw,file=$(BUILD)/two_$*_2.img \
+	  -drive format=raw,file=$(BUILD)/two_$*_1.img
+
+test-bios-twodisks: $(BIOS_PARTS) $(BUILD)/bzimage.bin $(BUILD)/testcfg-two.ini
+	$(call two_disks,two_bios,$(BUILD)/bzimage.bin)
+	$(call bios_disk,bios_two,--extra $(BUILD)/testcfg-two.ini:KAM/KAM.INI)
+	python3 tools/addpart.py $(BUILD)/bios_two.img $(BUILD)/two_bios_2.img
+	python3 tools/addpart.py $(BUILD)/bios_two.img $(BUILD)/two_bios_1.img
+	$(call bios_run,bios_two,'KAM-LINUX-OK')
+
+.PHONY: test-twodisks-x64 test-twodisks-aa64 test-bios-twodisks
+.PHONY: test-subvol-x64 test-subvol-aa64 test-bios-subvol
 .PHONY: test-fsboot-x64 test-fsboot-aa64 test-bios-fsboot
 .PHONY: test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-bios-cfgvol test-bios-home

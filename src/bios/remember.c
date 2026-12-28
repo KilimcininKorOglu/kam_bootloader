@@ -1,6 +1,7 @@
 /* KAM: remember the entries that were started last, BIOS side. */
 
 #include "kam/bios_remember.h"
+#include "kam/bios_bls.h"
 #include "kam/bios_console.h"
 #include "kam/state.h"
 
@@ -12,10 +13,10 @@ static kam_u64 kam_state_lba; /* of the drive */
 /* Returns the size of the file, 0 = there is none. After a crash an ext
  * volume waits for its journal: the file can be read then, not written. */
 static kam_usize kam_state_file(const kam_disk_t *disk, kam_fs_t *fs,
-                                const kam_char16 *path) {
+                                const char *base, const char *path) {
     static kam_u8 sector[KAM_STATE_BYTES];
     kam_node_t f;
-    if (kam_fs_find(fs, path, &f) != KAM_FS_OK || f.type != KAM_NODE_FILE ||
+    if (kam_bios_find(fs, base, path, &f) != KAM_FS_OK || f.type != KAM_NODE_FILE ||
         f.size != KAM_STATE_BYTES ||
         kam_fs_read(fs, &f, 0, kam_state_buf, f.size) != KAM_FS_OK)
         return 0;
@@ -29,7 +30,7 @@ static kam_usize kam_state_file(const kam_disk_t *disk, kam_fs_t *fs,
 }
 
 void kam_remember_load(const kam_disk_t *disk, kam_fs_t *fs,
-                       const kam_char16 *path, kam_list_t *list) {
+                       const char *base, const char *path, kam_list_t *list) {
     kam_usize i;
     for (i = 0; i < list->count; i++) {
         kam_entry_t *e = &list->entries[i];
@@ -38,7 +39,7 @@ void kam_remember_load(const kam_disk_t *disk, kam_fs_t *fs,
             n++;
         kam_state_id(e, e->volume, n);
     }
-    i = kam_state_file(disk, fs, path);
+    i = kam_state_file(disk, fs, base, path);
     kam_state_read(&kam_state, kam_state_buf, i);
     kam_state_mark(&kam_state, list);
 }

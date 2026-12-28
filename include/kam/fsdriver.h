@@ -19,4 +19,9 @@ int kam_fsdrv_owns(kam_boot_services_t *bs, kam_handle_t dev);
 /* The volume with this UUID or label, on any disk. 0 = none. */
 kam_handle_t kam_fsdrv_find(kam_boot_services_t *bs, const char *want);
 
+/* The next directory of the volume that may hold a Linux system, see
+ * kam_fs_system. 0 = no more. */
+int kam_fsdrv_system(kam_boot_services_t *bs, kam_handle_t dev, kam_u64 *pos,
+                     char *path, kam_usize cap);
+
 #endif

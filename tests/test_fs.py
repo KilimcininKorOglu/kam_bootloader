@@ -11,6 +11,7 @@ import lzma
 import os
 import re
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -434,6 +435,209 @@ class XfsTest(FixtureTest):
         self.fuzz(self.check('xfs-small', 'small', self.FIRST))
         self.fuzz(self.check('xfs-small4', 'small', self.FIRST))
 
+
+def crc32c(data: bytes) -> int:
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+
+
+class BtrfsTest(FixtureTest):
+    ID = '-ac30-424a-9c4b-faec4434d234'
+    FIRST = f'btrfs uuid=5c26993a{ID} label=my label'
+    SUPER = 0x10000
+
+    def test_plain(self) -> None:
+        self.check('btrfs', 'full', self.FIRST)
+
+    def test_hole_items(self) -> None:
+        self.check('btrfs-holes', 'full', self.FIRST)
+
+    def test_mixed_groups(self) -> None:
+        self.check('btrfs-mixed', 'small', self.FIRST)
+
+    def packs(self, img: str, kind: int) -> 'set[int]':
+        """Which kinds of extents pack their data this way: 0 = in the item,
+        1 = with a place of their own. Every leaf of the image counts."""
+        with open(img, 'rb') as f:
+            data = f.read()
+        size = struct.unpack_from('<I', data, self.SUPER + 148)[0]
+        fsid = data[self.SUPER + 32:self.SUPER + 48]
+        found = set()
+        for at in range(0, len(data) - size, 4096):
+            if data[at + 32:at + 48] != fsid or data[at + 100]:
+                continue
+            for i in range(struct.unpack_from('<I', data, at + 96)[0]):
+                key = at + 101 + i * 25
+                if key + 25 <= at + size and data[key + 8] == 108:
+                    item = at + 101 + struct.unpack_from('<I', data,
+                                                         key + 17)[0]
+                    if data[item + 16] == kind:
+                        found.add(data[item + 20])
+        return found
+
+    def test_packed(self) -> None:
+        for name, kind in (('zlib', 1), ('lzo', 2), ('zstd', 3)):
+            img = self.check('btrfs-' + name, 'packed', self.FIRST)
+            self.assertEqual(self.packs(img, kind), {0, 1}, name)
+
+    def test_paths(self) -> None:
+        img = self.image('btrfs-subvols')
+        kernel = b'kernel of the system\n' * 1000
+        for path, data in (
+                ('/@/vmlinuz', kernel), ('/@/absolute', b'x'),
+                ('/@/inner/file', b'inner\n'),
+                ('/@/boot/../inner/../../@/boot/one', b'x'),
+                ('/@snapshots/1/snapshot/absolute', b'snapshot\n')):
+            r = fscheck(img, 'find', path)
+            self.assertEqual(r.stdout.splitlines()[1:], [
+                f'F {path} {len(data)} {hashlib.sha256(data).hexdigest()} 0'])
+        for path in ('/boot/one', '/@/@home', '/@/inner/file/x',
+                     '/@snapshots/1/snapshot/inner/file'):
+            r = fscheck(img, 'find', path)
+            self.assertEqual(r.stdout.splitlines()[1:], ['status 1'], path)
+
+    def test_nested_subvolume_in_snapshot(self) -> None:
+        """Linux shows an empty directory there."""
+        r = fscheck(self.image('btrfs-subvols'))
+        lines = r.stdout.splitlines()
+        self.assertIn('D /@snapshots/1/snapshot/inner', lines)
+        self.assertFalse([x for x in lines if x.startswith('! ')])
+
+    def test_shared_extent(self) -> None:
+        with open(os.path.join(self.trees['packed'], 'text'), 'rb') as f:
+            data = f.read()[409600:614400]
+        r = fscheck(self.image('btrfs-subvols'), 'find', '/shared')
+        self.assertEqual(r.stdout.splitlines()[1:], [
+            f'F /shared {len(data)} {hashlib.sha256(data).hexdigest()} 0'])
+
+    def test_systems(self) -> None:
+        """The default subvolume, the top, then the subvolumes there. The
+        snapshots below @snapshots stay out."""
+        r = fscheck(self.image('btrfs-subvols'), 'systems')
+        self.assertEqual(r.stdout.splitlines()[1:], [
+            'system "/@snapshots/1/snapshot"', 'system ""', 'system "/@"',
+            'system "/@home"', 'system "/@snapshots"'])
+        r = fscheck(self.image('btrfs'), 'systems')
+        self.assertEqual(r.stdout.splitlines()[1:], ['system ""'])
+
+    def test_no_write(self) -> None:
+        r = fscheck(self.image('btrfs'), 'where', '/boot/vmlinuz-6.12.1')
+        self.assertEqual(r.stdout.splitlines()[1:], ['status 3'])
+
+    def change_super(self, img: str, at: int, value: bytes,
+                     start: int = 0) -> None:
+        with open(img, 'r+b') as f:
+            f.seek(start + self.SUPER)
+            data = bytearray(f.read(4096))
+            data[at:at + len(value)] = value
+            data[:4] = crc32c(bytes(data[32:])).to_bytes(4, 'little')
+            f.seek(start + self.SUPER)
+            f.write(data)
+
+    def test_refused(self) -> None:
+        """Zoned, extent tree v2, and a feature that nobody has defined. A
+        superblock with a wrong checksum is no file system."""
+        img = self.image('btrfs-mixed')
+        with open(img, 'rb') as f:
+            f.seek(self.SUPER + 188)
+            known = int.from_bytes(f.read(8), 'little')
+        for bit in (12, 13, 40):
+            self.change_super(img, 188, (known | 1 << bit).to_bytes(8,
+                                                                    'little'))
+            self.assertEqual(fscheck(img).stdout, 'mount 3\n')
+        self.change_super(img, 188, known.to_bytes(8, 'little'))
+        self.assertIn('mount btrfs', fscheck(img).stdout)
+        with open(img, 'r+b') as f:
+            f.seek(self.SUPER + 299)
+            f.write(b'M')
+        self.assertEqual(fscheck(img).stdout, 'mount 1\n')
+
+    # ---- several disks
+
+    def disks(self, img: str, number: int, tree: str) -> None:
+        r = fscheck(img, 'btrfs')
+        self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-2000:])
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], f'mount btrfs uuid=0000000{number}{self.ID}')
+        self.assertEqual(sorted(lines[1:]), expected(self.trees[tree]))
+
+    def test_disks(self) -> None:
+        for name, number, tree in (('raid0', 1, 'packed'), ('raid10', 2, 'lv'),
+                                   ('raid1c3', 3, 'lv')):
+            with self.subTest(name):
+                self.disks(self.image('btrfs-' + name), number, tree)
+
+    @staticmethod
+    def start(img: str, disk: int) -> int:
+        """The first byte of a partition of the GPT."""
+        with open(img, 'rb') as f:
+            f.seek(1024 + 128 * disk + 32)
+            return int.from_bytes(f.read(8), 'little') * 512
+
+    def lose(self, img: str, *disks: int) -> None:
+        for disk in disks:
+            with open(img, 'r+b') as f:
+                f.seek(self.start(img, disk))
+                f.write(bytes(130 << 20))
+
+    def test_lost_disks(self) -> None:
+        img = self.image('btrfs-raid1c3')
+        self.lose(img, 0, 2)
+        self.disks(img, 3, 'lv')
+        img = self.image('btrfs-raid10')
+        self.lose(img, 1)
+        self.disks(img, 2, 'lv')
+
+    def test_lost_stripe(self) -> None:
+        """The names are there twice, the data is not."""
+        img = self.image('btrfs-raid0')
+        self.lose(img, 1)
+        r = fscheck(img, 'btrfs')
+        self.assertEqual(r.stderr, '')
+        for line in r.stdout.splitlines()[1:]:
+            self.assertTrue(line in expected(self.trees['packed']) or
+                            line.endswith(' 2'), line)
+
+    def test_old_disk(self) -> None:
+        """The first disk was away for a while: its superblock is older, and
+        its data is not what the file has now."""
+        img = self.image('btrfs-raid1c3')
+        first = self.start(img, 0)
+        self.change_super(img, 72, (3).to_bytes(8, 'little'), first)
+        with open(img, 'r+b') as f:
+            f.seek(first)
+            data = f.read(130 << 20)
+            for match in re.finditer(rb'(?:\d{7}\n){512}', data):
+                f.seek(first + match.start())
+                f.write(b'old data' * 512)
+        self.disks(img, 3, 'lv')
+
+    def test_parity_refused(self) -> None:
+        r = fscheck(self.image('btrfs-raid5'), 'btrfs')
+        self.assertIn(' 1500000 ', r.stdout)
+        self.assertRegex(r.stdout, r'F /vmlinuz 1500000 [0-9a-f]+ 3\n')
+
+    def test_member_alone(self) -> None:
+        """A volume on several disks cannot be read through one of them."""
+        img = self.image('btrfs-raid0')
+        with open(img, 'rb') as f:
+            f.seek(self.start(img, 0))
+            data = f.read(130 << 20)
+        with open(img, 'wb') as f:
+            f.write(data)
+        self.assertEqual(fscheck(img).stdout, 'mount 3\n')
+
+    def test_damaged(self) -> None:
+        """Without checksums, or nearly every damage would stop at them. KAM
+        does not know the kind 1."""
+        for name in ('mixed', 'zlib', 'lzo', 'zstd', 'subvols'):
+            img = self.image('btrfs-' + name)
+            self.change_super(img, 196, b'\1')
+            self.fuzz(img, 1000)
 
 
 class LvmTest(FixtureTest):

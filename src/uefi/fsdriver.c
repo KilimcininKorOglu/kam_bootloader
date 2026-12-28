@@ -1,6 +1,7 @@
 /* KAM file system driver: SimpleFileSystem on top of src/core/fs.c. */
 
 #include "kam/fsdriver.h"
+#include "kam/btrfs.h"
 #include "kam/entries.h" /* kam_strlen16 */
 #include "kam/devpath.h"
 #include "kam/fs.h"
@@ -46,6 +47,7 @@ typedef struct kam_file {
 static kam_volume_t *kam_volumes;
 static kam_pvs_t kam_pvs;
 static kam_drv_disk_t kam_pv_disks[KAM_PVS_MAX];
+static kam_drv_disk_t kam_bt_disks[KAM_BTRFS_DEVS];
 
 static kam_status_t kam_drv_status(kam_fs_status_t s) {
     switch (s) {
@@ -453,6 +455,21 @@ static int kam_add_dev(kam_boot_services_t *bs, kam_handle_t dev,
     return 0;
 }
 
+/* The members of volumes on several disks have to be known before the first
+ * one is mounted. v is work memory. */
+static void kam_find_members(kam_boot_services_t *bs, const kam_handle_t *devs,
+                             kam_usize n, kam_volume_t *v) {
+    kam_usize i, found = 0;
+    kam_btrfs_reset();
+    for (i = 0; i < n; i++) {
+        if (kam_has_fs(bs, devs[i]) || !kam_open_dev(bs, devs[i], v) ||
+            !kam_btrfs_add(&v->blk))
+            continue;
+        kam_bt_disks[found] = v->disk;
+        kam_btrfs_last()->ctx = &kam_bt_disks[found++];
+    }
+}
+
 void kam_fsdrv_install(kam_boot_services_t *bs) {
     kam_handle_t *devs = 0;
     kam_volume_t *v = 0; /* a volume that no device took yet */
@@ -461,6 +478,9 @@ void kam_fsdrv_install(kam_boot_services_t *bs) {
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL, &KAM_GUID_BLOCK_IO,
                                           0, &n, &devs)))
         return;
+    if (!KAM_EFI_ERROR(bs->alloc_pool(KAM_EFI_LOADER_DATA, sizeof(*v),
+                                      (void **)&v)))
+        kam_find_members(bs, devs, n, v);
     for (i = 0; i < n; i++) {
         if (kam_has_fs(bs, devs[i]))
             continue;
@@ -496,6 +516,18 @@ int kam_fsdrv_owns(kam_boot_services_t *bs, kam_handle_t dev) {
     return !KAM_EFI_ERROR(
                bs->handle_proto(dev, &KAM_GUID_SIMPLE_FS, (void **)&fs)) &&
            fs->open_volume == kam_v_open;
+}
+
+int kam_fsdrv_system(kam_boot_services_t *bs, kam_handle_t dev, kam_u64 *pos,
+                     char *path, kam_usize cap) {
+    kam_volume_t *v = kam_volumes;
+    if (!kam_fsdrv_owns(bs, dev)) {
+        path[0] = 0;
+        return (*pos)++ == 0;
+    }
+    while (v && v->dev != dev)
+        v = v->next;
+    return v && kam_fs_system(&v->fs, pos, path, cap) == KAM_FS_OK;
 }
 
 /* The volume of this driver with that name. */

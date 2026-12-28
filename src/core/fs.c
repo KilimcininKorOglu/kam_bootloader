@@ -120,7 +120,7 @@ int kam_fs_is(const kam_fs_t *fs, const char *want) {
 
 kam_fs_status_t kam_fs_mount(kam_fs_t *fs, kam_blk_t *b) {
     static kam_fs_status_t (*const mount[])(kam_fs_t *) = {
-        kam_ext_mount, kam_xfs_mount, kam_fat_mount};
+        kam_ext_mount, kam_xfs_mount, kam_btrfs_mount, kam_fat_mount};
     kam_usize i, k;
     for (i = 0; i < sizeof(mount) / sizeof(mount[0]); i++) {
         kam_fs_status_t s;
@@ -217,6 +217,14 @@ kam_fs_status_t kam_fs_where(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
     return KAM_FS_OK;
 }
 
+kam_fs_status_t kam_fs_system(kam_fs_t *fs, kam_u64 *pos, char *path,
+                              kam_usize cap) {
+    if (fs->ops->system)
+        return fs->ops->system(fs, pos, path, cap);
+    path[0] = 0;
+    return (*pos)++ == 0 ? KAM_FS_OK : KAM_FS_MISSING;
+}
+
 /* ---------------- paths ---------------- */
 
 /* Directories from the start of a path down to the current one: not every
@@ -260,8 +268,8 @@ static kam_fs_status_t kam_fs_follow(kam_fs_t *fs, kam_trail_t *t,
     for (i = 0; i < link->size + n + 2; i++)
         fs->path[i] = fs->link[i];
     if (fs->path[0] == '/') {
-        t->depth = 0;
-        t->node[0] = fs->root;
+        while (t->depth > 0 && !t->node[t->depth].top)
+            t->depth--;
     }
     return KAM_FS_OK;
 }

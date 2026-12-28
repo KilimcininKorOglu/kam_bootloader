@@ -13,6 +13,7 @@
 #include "kam/bios_bls.h"
 #include "kam/bios_linux.h"
 #include "kam/bios_remember.h"
+#include "kam/btrfs.h"
 #include "kam/config.h"
 #include "kam/edit.h"
 #include "kam/elf.h"
@@ -49,20 +50,12 @@ extern KAM_HIDDEN const kam_rela_t kam_rela_start[], kam_rela_end[];
 /* The directory with KAM.INI. The second one is that of a Linux system
  * without a partition for /boot. */
 #define KAM_HOMES 2
-static const kam_char16 KAM_DIR_PATH[KAM_HOMES][12] = {
-    {'\\', 'K', 'A', 'M', 0},
-    {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', 0}};
-static const kam_char16 KAM_INI_PATH[KAM_HOMES][20] = {
-    {'\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0},
-    {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.',
-     'I', 'N', 'I', 0}};
-static const kam_char16 KAM_STATE_PATH[KAM_HOMES][20] = {
-    {'\\', 'K', 'A', 'M', '\\', 'S', 'T', 'A', 'T', 'E', 0},
-    {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', '\\', 'S', 'T', 'A', 'T',
-     'E', 0}};
-static const kam_char16 KAM_KERNEL_PATH[] = {
-    '\\', 'K', 'A', 'M', '\\', 'K', 'E', 'R', 'N',
-    'E',  'L', '.', 'E', 'L',  'F', 0};
+static const char *const kam_dir_paths[KAM_HOMES] = {"/KAM", "/boot/KAM"};
+static const char *const kam_ini_paths[KAM_HOMES] = {"/KAM/KAM.INI",
+                                                     "/boot/KAM/KAM.INI"};
+static const char *const kam_state_paths[KAM_HOMES] = {"/KAM/STATE",
+                                                       "/boot/KAM/STATE"};
+#define KAM_KERNEL_FILE "/KAM/KERNEL.ELF"
 
 static void kam_halt(const char *why) {
     kam_puts(why);
@@ -102,6 +95,10 @@ static kam_blk_t kam_whole;  /* the drive, for its partition table */
 static kam_vol_t kam_own;    /* KAM.INI is here */
 static kam_vol_t kam_picked; /* the volume an entry names */
 static kam_pvs_t kam_pvs;    /* partitions with logical volumes */
+
+/* Where KAM.INI is: below this directory, in one of the homes. */
+static char kam_system[KAM_PATH_CHARS];
+static int kam_home;
 
 static int kam_mount(kam_vol_t *v, kam_u64 start, kam_u64 sectors) {
     kam_blk_init(&v->blk, kam_disk_read, &kam_disk, start, sectors);
@@ -156,7 +153,9 @@ static int kam_vols_next(kam_vols_t *w, kam_vol_t *v) {
     return kam_next_lv(w, v);
 }
 
-static void kam_find_pvs(void) {
+/* What has to be known before the first volume is mounted: the parts of
+ * logical volumes, and those of btrfs on several partitions. */
+static void kam_find_parts(void) {
     kam_parts_t parts;
     kam_part_t p;
     if (kam_disk.ratio != 1 || !kam_parts_open(&parts, &kam_whole))
@@ -164,32 +163,45 @@ static void kam_find_pvs(void) {
     while (kam_parts_next(&parts, &p)) {
         kam_blk_init(&kam_picked.blk, kam_disk_read, &kam_disk, p.start,
                      p.count);
-        kam_pv_add(&kam_pvs, &kam_picked.blk);
+        if (!kam_pv_add(&kam_pvs, &kam_picked.blk))
+            kam_btrfs_add(&kam_picked.blk);
     }
 }
 
 /* A directory that cannot be read counts too: its KAM.INI may hold a
  * password, and another volume must not take its place. */
 static int kam_has_config(void) {
+    kam_u64 pos = 0;
+    kam_fs_status_t s;
     kam_node_t n;
     int i;
-    for (i = 0; i < KAM_HOMES; i++) {
-        if (kam_fs_find(&kam_own.fs, KAM_DIR_PATH[i], &n) != KAM_FS_MISSING)
-            return 1;
+    while ((s = kam_fs_system(&kam_own.fs, &pos, kam_system,
+                              sizeof(kam_system))) == KAM_FS_OK) {
+        for (i = 0; i < KAM_HOMES; i++) {
+            if (kam_bios_find(&kam_own.fs, kam_system, kam_dir_paths[i], &n) !=
+                KAM_FS_MISSING)
+                return 1;
+        }
     }
-    return 0;
+    return s != KAM_FS_MISSING;
 }
-
-static int kam_home; /* index of the directory with KAM.INI */
 
 /* The first KAM.INI, also one that cannot be read. */
 static kam_fs_status_t kam_find_ini(kam_node_t *f) {
-    kam_fs_status_t s = KAM_FS_MISSING;
+    kam_u64 pos = 0;
+    kam_fs_status_t s;
     int i;
-    for (i = 0; i < KAM_HOMES && s == KAM_FS_MISSING; i++) {
-        s = kam_fs_find(&kam_own.fs, KAM_INI_PATH[i], f);
-        kam_home = s == KAM_FS_MISSING ? 0 : i;
+    while ((s = kam_fs_system(&kam_own.fs, &pos, kam_system,
+                              sizeof(kam_system))) == KAM_FS_OK) {
+        for (i = 0; i < KAM_HOMES; i++) {
+            s = kam_bios_find(&kam_own.fs, kam_system, kam_ini_paths[i], f);
+            kam_home = i;
+            if (s != KAM_FS_MISSING)
+                return s;
+        }
     }
+    kam_system[0] = 0;
+    kam_home = 0;
     return s;
 }
 
@@ -248,7 +260,7 @@ static void kam_open_volume(const kam_handoff_t *hand) {
     if (kam_disk_open(&kam_disk, hand->call, hand->drive))
         kam_halt("KAM: the BIOS cannot read the boot drive, halting\n");
     kam_blk_init(&kam_whole, kam_disk_read, &kam_disk, 0, kam_disk.sectors);
-    kam_find_pvs();
+    kam_find_parts();
     if (hand->config_volume[0]) {
         if (!kam_mount_named(&kam_own, hand->config_volume))
             kam_halt("KAM: the volume with KAM.INI is missing, halting\n");
@@ -317,23 +329,43 @@ static void kam_add_bls(void) {
     kam_bls_sort(&kam_cfg.list, first);
 }
 
-/* \KAM\KERNEL.ELF needs no KAM.INI entry. */
-static void kam_add_default(void) {
-    kam_node_t f;
-    kam_entry_t *e;
+/* 1 = an entry starts this file of our own volume. */
+static int kam_listed(const kam_char16 *path) {
     kam_usize i;
     for (i = 0; i < kam_cfg.list.count; i++) {
-        e = &kam_cfg.list.entries[i];
-        if (e->volume[0] == 0 && kam_path_eq(e->path, KAM_KERNEL_PATH))
-            return;
+        const kam_entry_t *e = &kam_cfg.list.entries[i];
+        if (e->volume[0] == 0 && kam_path_eq(e->path, path))
+            return 1;
     }
-    if (kam_fs_find(&kam_own.fs, KAM_KERNEL_PATH, &f) != KAM_FS_OK)
+    return 0;
+}
+
+/* \KAM\KERNEL.ELF needs no KAM.INI entry. */
+static void kam_add_default(void) {
+    kam_char16 path[KAM_PATH_CHARS];
+    kam_node_t f;
+    kam_entry_t *e;
+    kam_usize i, n;
+    if (kam_bios_find(&kam_own.fs, kam_system, KAM_KERNEL_FILE, &f) !=
+            KAM_FS_OK ||
+        !kam_utf16(path, KAM_PATH_CHARS, kam_system))
+        return;
+    n = kam_strlen16(path);
+    if (!kam_utf16(path + n, KAM_PATH_CHARS - n, KAM_KERNEL_FILE))
+        return;
+    for (i = 0; path[i]; i++) {
+        if (path[i] == '/')
+            path[i] = '\\';
+    }
+    if (kam_listed(path))
         return;
     e = kam_list_add(&kam_cfg.list, KAM_ENTRY_ELF);
     if (!e)
         return;
-    e->path = KAM_KERNEL_PATH;
+    e->path = kam_list_path(&kam_cfg.list, path, i);
     e->label = "KERNEL.ELF";
+    if (!e->path)
+        kam_cfg.list.count--;
 }
 
 /* ---------------- keyboard and time ---------------- */
@@ -620,8 +652,8 @@ kam_bios_main(const kam_handoff_t *hand) {
     kam_add_bls();
     kam_add_default();
     kam_recovery_add(&kam_cfg.list, 0);
-    kam_remember_load(&kam_disk, &kam_own.fs, KAM_STATE_PATH[kam_home],
-                      &kam_cfg.list);
+    kam_remember_load(&kam_disk, &kam_own.fs, kam_system,
+                      kam_state_paths[kam_home], &kam_cfg.list);
     if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY)
         kam_halt("KAM: nothing bootable found, halting\n");
     /* An entry that cannot start leads back to the menu. */

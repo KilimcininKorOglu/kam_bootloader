@@ -34,6 +34,7 @@ typedef struct kam_node {
     kam_u64 id;
     kam_u64 at;
     kam_u64 size;
+    int top; /* a directory that Linux may mount as "/": links start there */
 } kam_node_t;
 
 typedef struct kam_dirent {
@@ -56,6 +57,9 @@ typedef struct kam_fs_ops {
     /* The byte address of at in the volume, for a write in place. */
     kam_fs_status_t (*where)(kam_fs_t *fs, const kam_node_t *node,
                              kam_u64 at, kam_u64 *byte);
+    /* See kam_fs_system. 0 = the root of the volume is the only place. */
+    kam_fs_status_t (*system)(kam_fs_t *fs, kam_u64 *pos, char *path,
+                              kam_usize cap);
 } kam_fs_ops_t;
 
 typedef struct kam_fat {
@@ -98,6 +102,52 @@ typedef struct kam_xfs {
     int v5;
 } kam_xfs_t;
 
+#define KAM_BTRFS_STRIPES 32u /* of one chunk */
+#define KAM_BTRFS_CHUNKS 4u   /* used last */
+
+/* Where a range of logical addresses lies on the disks. */
+typedef struct kam_bchunk {
+    kam_u64 start;
+    kam_u64 length; /* 0 = no chunk */
+    kam_u64 type;
+    kam_u32 stripes;
+    kam_u32 sub;
+    kam_u64 dev[KAM_BTRFS_STRIPES];
+    kam_u64 at[KAM_BTRFS_STRIPES];
+} kam_bchunk_t;
+
+/* The node at the top of a tree. */
+typedef struct kam_btree {
+    kam_u64 at;
+    kam_u64 generation;
+    kam_u32 level;
+    int system; /* it lies in the chunks of the superblock */
+} kam_btree_t;
+
+typedef struct kam_bsubvol {
+    kam_u64 id;
+    kam_u64 dir; /* inode of its root directory */
+    kam_btree_t tree;
+} kam_bsubvol_t;
+
+typedef struct kam_btrfs {
+    kam_u64 devices;
+    kam_u64 self; /* number of the disk that was mounted */
+    kam_u64 generation;
+    kam_u64 root_dir;
+    kam_u32 sector;
+    kam_u32 node; /* bytes */
+    kam_u32 sum;  /* kind of checksum */
+    kam_u32 next_chunk;
+    kam_btree_t roots;
+    kam_btree_t chunks;
+    kam_bsubvol_t subvol; /* used last */
+    kam_bchunk_t chunk[KAM_BTRFS_CHUNKS];
+    kam_u8 fsid[16];
+    kam_u32 system_bytes;
+    kam_u8 system[2048]; /* chunks from the superblock */
+} kam_btrfs_t;
+
 struct kam_fs {
     kam_blk_t *blk;
     const kam_fs_ops_t *ops;
@@ -105,11 +155,12 @@ struct kam_fs {
     int fold; /* names ignore ASCII case */
     kam_node_t root;
     char uuid[KAM_FS_ID]; /* as Linux prints it in UUID= */
-    char label[17];
+    char label[257];
     union {
         kam_fat_t fat;
         kam_ext_t ext;
         kam_xfs_t xfs;
+        kam_btrfs_t btrfs;
     } u;
     kam_dirent_t entry;     /* work space of kam_fs_find */
     char path[KAM_FS_PATH];
@@ -123,6 +174,12 @@ kam_fs_status_t kam_fs_mount(kam_fs_t *fs, kam_blk_t *b);
  * out. *pos is 0 at the start. */
 kam_fs_status_t kam_fs_next(kam_fs_t *fs, const kam_node_t *dir, kam_u64 *pos,
                             kam_dirent_t *out);
+
+/* The directories that may be the root of a Linux system, one per call, as
+ * the start of a path: "" on most volumes, on btrfs also those of
+ * subvolumes, such as "/@". *pos is 0 at the start. */
+kam_fs_status_t kam_fs_system(kam_fs_t *fs, kam_u64 *pos, char *path,
+                              kam_usize cap);
 
 /* Follow path ('\' or '/' separators) and its symbolic links, always from
  * the root: no file system here can tell the parent of a directory. */
@@ -150,6 +207,7 @@ int kam_utf8(char *dst, kam_usize cap, const kam_char16 *src);
 kam_fs_status_t kam_fat_mount(kam_fs_t *fs);
 kam_fs_status_t kam_ext_mount(kam_fs_t *fs);
 kam_fs_status_t kam_xfs_mount(kam_fs_t *fs);
+kam_fs_status_t kam_btrfs_mount(kam_fs_t *fs);
 
 /* Blocks in a row: count of them from the disk block, 0 = a hole. */
 typedef struct kam_run {
