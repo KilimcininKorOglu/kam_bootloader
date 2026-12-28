@@ -31,7 +31,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest check-msvc test-all clean
+.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -39,7 +39,7 @@ test-all: test-bios unittest check-msvc \
   test-x64 test-chain-x64 test-iso-x64 test-config-x64 test-win-x64 \
   test-linux-x64 test-gop-x64 test-cd-bios test-cd-efi test-usb-bios \
   test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 \
-  test-fullmenu-x64 test-otherloader-x64 \
+  test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64
@@ -330,6 +330,14 @@ test-multivol-x64: esp $(BUILD)/esp2.img
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp.img \
 	  -drive format=raw,file=$(BUILD)/esp2.img -nographic -net none
+	python3 tools/fatread.py $(BUILD)/esp.img KAM/BOOT.LOG | grep -q "chainload returned"
+
+# --- No display adapter: the boot goes on without the header art
+test-nogop-x64: esp
+	python3 tools/drive_boot.py $(BUILD)/test_nogop_x64.log 40 'KAM-KERNEL-OK' '' 20 -- \
+	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none -vga none
+	! grep -a -q "GOP " $(BUILD)/test_nogop_x64.log
 
 # --- Scan stress: a full menu (entry 16 = key g), a name longer than 200
 # characters next to it, and a default loader on a second disk.
@@ -635,6 +643,12 @@ test-bios: bios-img
 	grep -a -q "KAM-KERNEL-OK" $(BUILD)/test_bios.log && \
 	echo "PASS: BIOS path reached the kernel" || \
 	(echo "FAIL: no KAM-KERNEL output"; tr -d '\0' < $(BUILD)/test_bios.log | tail -n 12; exit 1)
+
+# A CPU without long mode gets a message, not a reset loop.
+test-bios-32bit: bios-img
+	python3 tools/drive_boot.py $(BUILD)/test_bios_32bit.log 20 'no 64-bit CPU' '' 1 -- \
+	  qemu-system-x86_64 -cpu qemu32 -drive format=raw,file=$(BUILD)/bios.img \
+	  -nographic -net none
 
 clean:
 	rm -rf $(BUILD)

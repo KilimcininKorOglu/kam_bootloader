@@ -31,10 +31,10 @@ ORG 0x7C00
 %define DAP_ADDR     0x0600
 
 start:
-    mov [DRIVE_BOX], dl      ; save boot drive before anything clobbers it
     cli
     xor ax, ax
-    mov ds, ax
+    mov ds, ax               ; the BIOS may leave any value in DS
+    mov [DRIVE_BOX], dl      ; save boot drive before anything clobbers it
     mov es, ax
     mov ss, ax
     mov sp, 0x7C00

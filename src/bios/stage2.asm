@@ -28,7 +28,13 @@ entry:
     mov si, msg_stage2
     call puts16
 
+    call has_long_mode
+    mov si, msg_no64
+    jc fail16
+
     call a20_enable
+    mov si, msg_noa20
+    jc fail16
     mov si, msg_a20
     call puts16
 
@@ -104,17 +110,74 @@ puts16:
     pop ax
     ret
 
-kbd_wait_w:
-    in al, 0x64
-    test al, 2
-    jnz kbd_wait_w
+; DS:SI = ASCIZ. Prints it and stops.
+fail16:
+    call puts16
+.halt:
+    hlt
+    jmp .halt
+
+; CF = 1 when the CPU has no long mode.
+has_long_mode:
+    mov eax, 0x80000000
+    cpuid
+    cmp eax, 0x80000001
+    jb .done                 ; below sets CF
+    mov eax, 0x80000001
+    cpuid
+    bt edx, 29               ; LM bit -> CF
+    cmc
+.done:
     ret
 
-; Try BIOS, keyboard controller, then fast gate. Best effort.
-a20_enable:
+; Wait until the keyboard controller takes a byte. Bounded: a machine
+; without one reads 0xFF here forever.
+kbd_wait_w:
+    push cx
+    xor cx, cx
+.next:
+    in al, 0x64
+    test al, 2
+    loopnz .next
+    pop cx
+    ret
+
+; CF = 1 while A20 is off: 0xFFFF:0x7E0E then wraps to 0x0000:0x7DFE.
+; Both words are compared for two values, because equal bytes alone can
+; be a coincidence. Expects DS = 0.
+a20_off:
+    push es
     push ax
+    mov ax, 0xFFFF
+    mov es, ax
+    mov ax, [0x7DFE]
+    cmp [es:0x7E0E], ax
+    jne .on
+    not word [0x7DFE]
+    not ax
+    cmp [es:0x7E0E], ax
+    pushf
+    not word [0x7DFE]
+    popf
+    jne .on
+    stc
+    jmp .out
+.on:
+    clc
+.out:
+    pop ax
+    pop es
+    ret
+
+; Try the BIOS, the keyboard controller, then the fast gate. CF = 1 when
+; none of them worked.
+a20_enable:
+    call a20_off
+    jnc .done
     mov ax, 0x2401
     int 0x15
+    call a20_off
+    jnc .done
     call kbd_wait_w
     mov al, 0xD1
     out 0x64, al
@@ -122,10 +185,14 @@ a20_enable:
     mov al, 0xDF
     out 0x60, al
     call kbd_wait_w
+    call a20_off
+    jnc .done
     in al, 0x92
     or al, 2
+    and al, 0xFE             ; bit 0 resets the machine
     out 0x92, al
-    pop ax
+    call a20_off
+.done:
     ret
 
 ; Fill kam_memmap at 0x5000 via int 0x15 E820. Count -> [0x5000].
@@ -249,6 +316,8 @@ gdt_ptr:
     dd gdt
 
 msg_stage2: db 'KAM stage2', 10, 0
+msg_no64:   db 'KAM: no 64-bit CPU, halting', 10, 0
+msg_noa20:  db 'KAM: A20 stays off, halting', 10, 0
 msg_a20:    db 'A20 OK', 10, 0
 msg_e820:   db 'E820 done', 10, 0
 msg_long:   db 'Entering long mode', 10, 0
