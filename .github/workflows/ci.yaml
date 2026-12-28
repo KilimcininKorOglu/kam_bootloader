@@ -40,7 +40,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm llvm clang lld rpm
+          sudo apt-get install -y nasm llvm clang lld rpm xz-utils
 
       - name: Build the packages
         run: make packages VERSION=0.0.1 LLVM=/usr/bin
