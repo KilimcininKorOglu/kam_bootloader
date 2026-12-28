@@ -104,6 +104,10 @@ typedef struct kam_mem_desc {
 KAM_STATIC_ASSERT(sizeof(kam_mem_desc_t) == 40, mem_desc_size);
 
 /* Memory types we care about (EFI_MEMORY_TYPE). */
+#define KAM_EFI_LOADER_CODE 1u
+#define KAM_EFI_LOADER_DATA 2u
+#define KAM_EFI_BOOT_CODE 3u
+#define KAM_EFI_BOOT_DATA 4u
 #define KAM_EFI_CONVENTIONAL 7u
 
 typedef kam_status_t (*kam_get_map_fn)(
@@ -135,7 +139,6 @@ typedef kam_status_t (*kam_start_image_fn)(kam_handle_t img,
                                             kam_char16 **edata);
 
 #define KAM_ALLOC_ADDRESS 2u
-#define KAM_EFI_LOADER_DATA 2u
 
 /* Well-known protocol GUIDs. */
 static const kam_guid_t KAM_GUID_LOADED_IMAGE = {

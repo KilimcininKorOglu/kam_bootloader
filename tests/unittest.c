@@ -10,6 +10,7 @@
 #include "kam/config.h"
 #include "kam/console.h"
 #include "kam/iso.h"
+#include "kam/memmap.h"
 #include "kam/sha256.h"
 
 static int fails;
@@ -189,6 +190,34 @@ static void test_elf_hostile(void) {
     elf_img(img, sizeof(img), 1);
     img[18] = 243; /* EM_RISCV */
     CHECK(elf_rejected(img, sizeof(img)));
+}
+
+/* Firmware splits RAM into many small ranges. Touching ranges of one kind
+ * must merge, others must not, and a full map must refuse new ranges. */
+static void test_memmap(void) {
+    static kam_memmap_t map;
+    kam_u64 i;
+
+    memset(&map, 0, sizeof(map));
+    CHECK(kam_memmap_add(&map, 0x1000, 0x1000, 1, 0));
+    CHECK(kam_memmap_add(&map, 0x2000, 0x1000, 1, 0)); /* after */
+    CHECK(kam_memmap_add(&map, 0x0000, 0x1000, 1, 0)); /* before */
+    CHECK(map.count == 1);
+    CHECK(map.entries[0].base == 0 && map.entries[0].len == 0x3000);
+    CHECK(kam_memmap_add(&map, 0x3000, 0x1000, 2, 0)); /* other type */
+    CHECK(kam_memmap_add(&map, 0x4000, 0x1000, 2, 1)); /* other flags */
+    CHECK(kam_memmap_add(&map, 0x6000, 0x1000, 2, 1)); /* gap */
+    CHECK(map.count == 4);
+
+    CHECK(kam_memmap_holds(&map, 0x0800, 0x2800, 1));
+    CHECK(!kam_memmap_holds(&map, 0x0800, 0x2801, 1)); /* one byte over */
+    CHECK(!kam_memmap_holds(&map, 0x3000, 0x0800, 1)); /* not free */
+    CHECK(!kam_memmap_holds(&map, 0x0800, ~(kam_u64)0, 1)); /* wraps */
+
+    for (i = map.count; i < KAM_MEMMAP_MAX; i++)
+        CHECK(kam_memmap_add(&map, 0x100000 + i * 0x2000, 0x1000, 1, 0));
+    CHECK(!kam_memmap_add(&map, 0x900000, 0x1000, 1, 0));
+    CHECK(map.count == KAM_MEMMAP_MAX);
 }
 
 static void test_config(void) {
@@ -375,6 +404,7 @@ int main(void) {
     test_sha();
     test_elf();
     test_elf_hostile();
+    test_memmap();
     test_config();
     test_iso();
     if (fails == 0)

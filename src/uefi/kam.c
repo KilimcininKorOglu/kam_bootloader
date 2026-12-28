@@ -178,23 +178,37 @@ typedef struct kam_fw_map {
     kam_usize key;
 } kam_fw_map_t;
 
-/* Convert firmware descriptors into the shared kernel map. */
-static void kam_store_map(const kam_fw_map_t *m) {
-    kam_usize n = m->size / m->desc_size;
-    kam_usize i;
-    if (n > KAM_MEMMAP_MAX)
-        n = KAM_MEMMAP_MAX;
-    kam_map.count = (kam_u32)n;
-    kam_map._pad = 0;
-    for (i = 0; i < n; i++) {
-        const kam_mem_desc_t *d =
-            (const kam_mem_desc_t *)(m->buf + i * m->desc_size);
-        kam_map.entries[i].base = d->phys;
-        kam_map.entries[i].len = d->pages * 4096u;
-        kam_map.entries[i].type =
-            (d->type == KAM_EFI_CONVENTIONAL) ? 1u : d->type;
-        kam_map.entries[i].flags = (kam_u32)(d->attr & 0xFFFFFFFFu);
+/* EFI_MEMORY_TYPE to the shared map. The code and data variants of loader
+ * and boot services memory differ only in page protection, so they merge
+ * into the data type. That also keeps EfiLoaderCode, whose raw value is 1,
+ * from reading as free RAM. */
+static kam_u32 kam_map_type(kam_u32 efi_type) {
+    switch (efi_type) {
+    case KAM_EFI_CONVENTIONAL:
+        return KAM_MEM_FREE;
+    case KAM_EFI_LOADER_CODE:
+        return KAM_EFI_LOADER_DATA;
+    case KAM_EFI_BOOT_CODE:
+        return KAM_EFI_BOOT_DATA;
+    default:
+        return efi_type;
     }
+}
+
+/* Convert firmware descriptors into the shared kernel map. Returns 0 when
+ * they do not fit: a kernel must never get a part of the map. */
+static int kam_store_map(const kam_fw_map_t *m) {
+    kam_usize off;
+    kam_map.count = 0;
+    kam_map._pad = 0;
+    for (off = 0; off + m->desc_size <= m->size; off += m->desc_size) {
+        const kam_mem_desc_t *d = (const kam_mem_desc_t *)(m->buf + off);
+        if (!kam_memmap_add(&kam_map, d->phys, d->pages * 4096u,
+                            kam_map_type(d->type),
+                            (kam_u32)(d->attr & 0xFFFFFFFFu)))
+            return 0;
+    }
+    return 1;
 }
 
 /* Read the current map into the existing buffer: no allocation, so this
@@ -469,7 +483,10 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
         kam_log("KAM: GetMemoryMap failed\n");
         return s;
     }
-    kam_store_map(&m);
+    if (!kam_store_map(&m)) {
+        kam_log("KAM: memory map has too many ranges\n");
+        return KAM_EFI_UNSUPPORTED;
+    }
     kam_print_map();
     s = kam_load_elf(c, path, &entry);
     if (KAM_EFI_ERROR(s))
@@ -483,11 +500,10 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
 
     /* Firmware console is dead from here on. Direct serial only. */
     kam_raw_serial_init();
-    if (KAM_EFI_ERROR(s)) {
-        kam_raw_puts("KAM: ExitBootServices failed, halting.\n");
+    if (KAM_EFI_ERROR(s) || !kam_store_map(&m)) {
+        kam_raw_puts("KAM: ExitBootServices or its map failed, halting.\n");
         kam_raw_halt();
     }
-    kam_store_map(&m);
     kam_raw_puts("KAM: jumping to kernel.\n");
     ((kam_kernel_fn)entry)(&kam_map);
     kam_raw_puts("KAM: kernel returned, halting.\n");
