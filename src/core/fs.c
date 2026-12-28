@@ -154,6 +154,22 @@ kam_fs_status_t kam_fs_read(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
     return n ? fs->ops->read(fs, node, at, (kam_u8 *)dst, n) : KAM_FS_OK;
 }
 
+kam_fs_status_t kam_fs_where(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
+                             kam_u64 *lba) {
+    kam_u64 byte = 0;
+    kam_fs_status_t s;
+    if (node->type != KAM_NODE_FILE || at > node->size ||
+        KAM_SECTOR > node->size - at)
+        return KAM_FS_BROKEN;
+    s = fs->ops->where(fs, node, at, &byte);
+    if (s != KAM_FS_OK)
+        return s;
+    if (byte % KAM_SECTOR != 0 || byte >= fs->blk->bytes)
+        return KAM_FS_BROKEN;
+    *lba = fs->blk->start + byte / KAM_SECTOR;
+    return KAM_FS_OK;
+}
+
 /* ---------------- paths ---------------- */
 
 /* Directories from the start of a path down to the current one: only FAT

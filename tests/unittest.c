@@ -423,7 +423,8 @@ static char menu_run(const char *ini, const kam_u32 *keys) {
     kam_config_parse((const kam_u8 *)ini, strlen(ini), &pw_cfg);
     fake.keys = keys;
     fake.seconds = 0;
-    sel = kam_menu_run(&fake_scr, &pw_cfg.list, pw_cfg.timeout, pw_cfg.def,
+    sel = kam_menu_run(&fake_scr, &pw_cfg.list, pw_cfg.timeout,
+                       kam_menu_default(&pw_cfg.list, pw_cfg.def),
                        "", &menu_edits);
     CHECK(sel < pw_cfg.list.count);
     return (char)pw_cfg.list.entries[sel].path[1];

@@ -201,7 +201,26 @@ kam_usize kam_menu_default(const kam_list_t *list, kam_usize def) {
     return i;
 }
 
+/* The item of the open menu that starts entry i, or leads to it. */
+static kam_usize kam_menu_item(const kam_menu_t *m, kam_usize entry) {
+    kam_u32 menu = m->list->entries[entry].menu;
+    kam_usize i;
+    for (i = 0; i < m->count; i++) {
+        const kam_entry_t *e = &m->list->entries[m->items[i]];
+        if (m->items[i] == entry ||
+            (menu != 0 && e->kind == KAM_ENTRY_MENU && e->opens == menu))
+            return i;
+    }
+    return 0;
+}
+
 /* ---------------- screen ---------------- */
+
+static const char *kam_mark_text(kam_mark_t mark) {
+    if (mark == KAM_MARK_NONE)
+        return "";
+    return mark == KAM_MARK_LAST ? "[last] " : "[previous] ";
+}
 
 void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line) {
     const kam_entry_t *e = &m->list->entries[m->items[i]];
@@ -214,6 +233,7 @@ void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line) {
         kam_line_num(&l, e->vol);
         kam_line_text(&l, "] ");
     }
+    kam_line_text(&l, kam_mark_text(e->mark));
     kam_line_text(&l, e->label);
     kam_line_text(&l, kam_kind_name(e->kind));
 }
@@ -302,6 +322,7 @@ static kam_usize kam_menu_key(kam_menu_t *m, kam_u32 key, int *edit) {
 
 static kam_usize kam_menu_loop(const kam_screen_t *scr, kam_menu_t *m,
                                kam_usize timeout, kam_usize def, int *edit) {
+    kam_usize item = m->sel;
     *edit = 0;
     while (timeout > 0) {
         kam_u32 open = m->open;
@@ -314,12 +335,12 @@ static kam_usize kam_menu_loop(const kam_screen_t *scr, kam_menu_t *m,
         if (timeout != KAM_MENU_FOREVER &&
             (m->open != open || m->sel != sel)) {
             timeout = KAM_MENU_FOREVER;
-            kam_draw_status(scr, def, timeout);
+            kam_draw_status(scr, item, timeout);
         }
         if (scr->tick(scr->ctx) && timeout != KAM_MENU_FOREVER)
-            kam_draw_status(scr, def, --timeout);
+            kam_draw_status(scr, item, --timeout);
     }
-    return kam_menu_default(m->list, def);
+    return def;
 }
 
 kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
@@ -327,12 +348,10 @@ kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
                        int *edit) {
     static kam_menu_t m;
     kam_menu_init(&m, list, scr->rows - KAM_MENU_TOP - KAM_MENU_BOTTOM);
-    if (def >= m.count)
-        def = 0;
-    m.sel = def;
+    m.sel = kam_menu_item(&m, def);
     kam_menu_scroll(&m);
     kam_draw_frame(scr, notice);
     kam_draw_items(scr, &m);
-    kam_draw_status(scr, def, timeout);
+    kam_draw_status(scr, m.sel, timeout);
     return kam_menu_loop(scr, &m, timeout, def, edit);
 }

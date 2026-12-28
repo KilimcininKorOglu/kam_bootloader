@@ -4,7 +4,9 @@
 /* KAM.INI static boot configuration. Line-based, freestanding, no alloc:
  *
  *   timeout 5      # seconds, 0 = boot default immediately
- *   default 1      # 1-based entry number
+ *   default 1      # 1-based entry number, or "saved": the entry that was
+ *                  # started last
+ *   recovery single nomodeset  # options of the recovery entries
  *   password_salt <text>
  *   password_hash <64 hex>  # SHA-256(salt + password), gates booting
  *
@@ -44,6 +46,7 @@
 
 #include "types.h"
 #include "entries.h"
+#include "recovery.h"
 
 #define KAM_CONFIG_MAX 32768u /* bytes of KAM.INI */
 #define KAM_SALT_CHARS 64u
@@ -52,6 +55,8 @@ typedef struct kam_config {
     kam_list_t list;
     kam_usize timeout;
     kam_usize def; /* item of the main menu, from 0 */
+    int saved;     /* the last choice comes before def */
+    char recovery[KAM_RECOVERY_CHARS];
     int has_pw;
     int pw_error;
     kam_u8 pw_hash[32];

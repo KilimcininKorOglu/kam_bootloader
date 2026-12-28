@@ -7,7 +7,6 @@
 
 #define KAM_BLS_TEXT 255u    /* longest version, name or key that counts */
 #define KAM_RANK_BAD 1u      /* the system marked it as not starting */
-#define KAM_RANK_FOREIGN 2u
 
 typedef enum kam_bls_key {
     KAM_BLS_TITLE,
@@ -415,8 +414,10 @@ int kam_uki_add(const kam_bls_src_t *src, const char *name, const char *path,
     kam_sn.text[KAM_BLS_UKI] = kam_text_of(path);
     if (!kam_snippet_store(src, name, &kam_sn))
         return 0;
-    if (!kam_uki_twice(src->list))
+    if (!kam_uki_twice(src->list)) {
+        src->list->entries[src->list->count - 1].uki = 1;
         return 1;
+    }
     src->list->count--;
     src->list->used = used;
     return 0;
@@ -510,7 +511,7 @@ void kam_bls_foreign_last(kam_list_t *l, kam_usize first) {
     kam_usize left, i = first, k;
     for (left = l->count - first; left > 0; left--) {
         kam_entry_t e = l->entries[i];
-        if (e.rank < KAM_RANK_FOREIGN) {
+        if (!kam_bls_foreign(&e)) {
             i++;
             continue;
         }

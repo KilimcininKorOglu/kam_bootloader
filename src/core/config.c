@@ -113,6 +113,17 @@ static void kam_password_key(kam_parser_t *ps, kam_text_t key,
         cfg->pw_error = 1;
 }
 
+/* A number, or the word "saved". */
+static void kam_default_key(kam_config_t *cfg, kam_text_t val) {
+    kam_usize v = 0;
+    if (kam_word_eq(val, "saved"))
+        cfg->saved = 1;
+    else if (!kam_parse_uint(val, &v) || v == 0)
+        cfg->list.skipped++;
+    else
+        cfg->def = v - 1;
+}
+
 static void kam_global_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
     kam_usize v = 0;
     if (kam_word_eq(key, "timeout")) {
@@ -121,10 +132,10 @@ static void kam_global_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
         else
             cfg->timeout = v > KAM_TIMEOUT_MAX ? KAM_TIMEOUT_MAX : v;
     } else if (kam_word_eq(key, "default")) {
-        if (!kam_parse_uint(val, &v) || v == 0)
+        kam_default_key(cfg, val);
+    } else if (kam_word_eq(key, "recovery")) {
+        if (!kam_copy_text(cfg->recovery, KAM_RECOVERY_CHARS, val))
             cfg->list.skipped++;
-        else
-            cfg->def = v - 1;
     }
 }
 
@@ -224,9 +235,12 @@ static void kam_line(kam_parser_t *ps, kam_text_t line) {
 void kam_config_parse(const kam_u8 *buf, kam_usize size, kam_config_t *cfg) {
     kam_text_t rest = {buf, size};
     kam_parser_t ps = {cfg, KAM_SCOPE_GLOBAL, 0, 0, 0};
+    static const char words[] = KAM_RECOVERY_WORDS;
 
     kam_clear(cfg, sizeof(*cfg));
     cfg->timeout = KAM_TIMEOUT_DEFAULT;
+    kam_copy_text(cfg->recovery, KAM_RECOVERY_CHARS,
+                  (kam_text_t){(const kam_u8 *)words, sizeof(words) - 1});
     /* No line of UTF-16 or binary data can be trusted, and a password in
      * there would go unseen. */
     cfg->pw_error = kam_has_nul(rest);

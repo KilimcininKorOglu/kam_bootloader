@@ -2,6 +2,8 @@
  *
  * fscheck IMAGE                 list every file with its SHA-256
  * fscheck IMAGE find PATH       follow one path, print what is there
+ * fscheck IMAGE where PATH      the sector with the first bytes of a file,
+ *                               for a write in place
  * fscheck IMAGE fuzz SEED RUNS  damage the metadata at random and walk the
  *                               image again: it may fail, but it must end
  *                               and stay inside of its buffers
@@ -154,6 +156,25 @@ static void find(const char *path) {
         printf("status %d\n", (int)s);
 }
 
+/* The sector must lie inside of the disk, also on a damaged one. */
+static void where(const image_t *m, const char *path) {
+    kam_char16 wide[KAM_FS_PATH];
+    kam_u64 lba = 0;
+    kam_node_t n;
+    kam_fs_status_t s;
+    if (!kam_utf16(wide, KAM_FS_PATH, path))
+        die("path too long");
+    s = kam_fs_find(&fs, wide, &n);
+    if (s == KAM_FS_OK)
+        s = kam_fs_where(&fs, &n, 0, &lba);
+    if (s == KAM_FS_OK && lba >= m->sectors)
+        die("a write would go outside of the disk");
+    if (!quiet && s == KAM_FS_OK)
+        printf("sector %llu\n", lba);
+    else if (!quiet)
+        printf("status %d\n", (int)s);
+}
+
 static kam_u64 seed;
 
 static kam_u64 random64(void) {
@@ -217,6 +238,7 @@ static void fuzz(image_t *m, long runs) {
         if (kam_fs_mount(&fs, &blk) == KAM_FS_OK) {
             mounted++;
             find(paths[random64() % (kam_u64)path_count]);
+            where(m, paths[random64() % (kam_u64)path_count]);
             walk("", &fs.root, 0);
         }
         while (n-- > 0)
@@ -250,7 +272,7 @@ int main(int argc, char **argv) {
     image_t m;
     kam_fs_status_t s;
     if (argc < 2)
-        die("usage: fscheck IMAGE [find PATH | fuzz SEED RUNS]");
+        die("usage: fscheck IMAGE [find PATH | where PATH | fuzz SEED RUNS]");
     m = load(argv[1]);
     if (argc == 5 && strcmp(argv[2], "fuzz") == 0) {
         seed = strtoull(argv[3], NULL, 0) | 1;
@@ -268,6 +290,8 @@ int main(int argc, char **argv) {
     printf("mount %s uuid=%s label=%s\n", fs.type, fs.uuid, fs.label);
     if (argc == 4 && strcmp(argv[2], "find") == 0)
         find(argv[3]);
+    else if (argc == 4 && strcmp(argv[2], "where") == 0)
+        where(&m, argv[3]);
     else
         walk("", &fs.root, 0);
     free(m.data);

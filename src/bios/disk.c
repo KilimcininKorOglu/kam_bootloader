@@ -59,9 +59,13 @@ int kam_disk_open(kam_disk_t *d, kam_bios_call_fn call, kam_u32 drive) {
     return 0;
 }
 
-/* Read count disk sectors into the buffer. A drive may need a reset after
- * an error, for example a CD that starts to spin. */
-static int kam_disk_fill(const kam_disk_t *d, kam_u64 lba, kam_u32 count) {
+#define KAM_INT13_READ 0x4200u
+#define KAM_INT13_WRITE 0x4300u /* without verify */
+
+/* Move count disk sectors between the drive and the buffer. A drive may
+ * need a reset after an error, for example a CD that starts to spin. */
+static int kam_disk_move(const kam_disk_t *d, kam_u32 what, kam_u64 lba,
+                         kam_u32 count) {
     volatile kam_dap_t *dap = (volatile kam_dap_t *)KAM_DAP_BASE;
     kam_bios_regs_t r;
     int tries;
@@ -72,7 +76,7 @@ static int kam_disk_fill(const kam_disk_t *d, kam_u64 lba, kam_u32 count) {
         dap->offset = 0;
         dap->segment = KAM_DISK_BUF >> 4;
         dap->lba = lba;
-        kam_int13(d, &r, 0x4200);
+        kam_int13(d, &r, what);
         if (!(r.flags & KAM_FLAG_CF))
             return 0;
         kam_int13(d, &r, 0);
@@ -89,7 +93,7 @@ int kam_disk_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
         kam_u32 i;
         if (n > count)
             n = count;
-        if (kam_disk_fill(d, lba / d->ratio,
+        if (kam_disk_move(d, KAM_INT13_READ, lba / d->ratio,
                           (skip + n + d->ratio - 1) / d->ratio))
             return 1;
         for (i = 0; i < n * 512u; i++)
@@ -99,4 +103,14 @@ int kam_disk_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
         count -= n;
     }
     return 0;
+}
+
+int kam_disk_write(const kam_disk_t *d, kam_u64 lba, const kam_u8 *buf) {
+    kam_u8 *dst = (kam_u8 *)KAM_DISK_BUF;
+    kam_u32 i;
+    if (d->ratio != 1 || lba >= d->sectors)
+        return 1;
+    for (i = 0; i < 512u; i++)
+        dst[i] = buf[i];
+    return kam_disk_move(d, KAM_INT13_WRITE, lba, 1);
 }

@@ -17,6 +17,8 @@
 #include "kam/linux.h"
 #include "kam/menu.h"
 #include "kam/password.h"
+#include "kam/remember.h"
+#include "kam/state.h"
 #include "kam/bootlog.h"
 #include "kam/acpi.h"
 #include "kam/devpath.h"
@@ -83,7 +85,7 @@ static int kam_has_input(const kam_system_table_t *st) {
 /* Returns the chosen entry, or the default one when nobody can choose. */
 static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
                           const char *notice, int *edit) {
-    kam_usize sel = kam_menu_default(&kam_cfg.list, kam_cfg.def);
+    kam_usize sel = kam_state_default(&kam_cfg);
     kam_screen_t scr;
     *edit = 0;
     if (timeout == 0) {
@@ -91,8 +93,7 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
     } else if (!kam_screen_open(st, &scr)) {
         kam_log("KAM: no console for a menu, booting default.\n");
     } else {
-        sel = kam_menu_run(&scr, &kam_cfg.list, timeout, kam_cfg.def, notice,
-                           edit);
+        sel = kam_menu_run(&scr, &kam_cfg.list, timeout, sel, notice, edit);
         kam_screen_close(&scr);
     }
     kam_log("KAM: selected ");
@@ -848,20 +849,25 @@ static const char *kam_uki_line(kam_ctx_t *c, const kam_entry_t *e,
     return 0;
 }
 
+/* Put the command line of e into line, KAM_CMDLINE_CHARS bytes. Returns the
+ * reason when it cannot be changed, or 0. */
+static const char *kam_entry_line(kam_ctx_t *c, const kam_entry_t *e,
+                                  char *line) {
+    kam_usize i;
+    for (i = 0; i < KAM_CMDLINE_CHARS; i++)
+        line[i] = 0;
+    for (i = 0; e->cmdline[i]; i++)
+        line[i] = e->cmdline[i];
+    return e->kind == KAM_ENTRY_EFI ? kam_uki_line(c, e, line) : 0;
+}
+
 /* Change the command line of e, a copy of the entry in the menu. Returns 0
  * when it can start now, or the notice for the menu. */
 static const char *kam_edit_entry(kam_ctx_t *c, kam_entry_t *e) {
     static char line[KAM_CMDLINE_CHARS];
-    const char *why = 0;
+    const char *why = kam_entry_line(c, e, line);
     kam_screen_t scr;
-    kam_usize i;
     int start;
-    for (i = 0; i < sizeof(line); i++)
-        line[i] = 0;
-    for (i = 0; e->cmdline[i]; i++)
-        line[i] = e->cmdline[i];
-    if (e->kind == KAM_ENTRY_EFI)
-        why = kam_uki_line(c, e, line);
     if (why)
         return why;
     if (!kam_screen_open(c->st, &scr))
@@ -870,6 +876,20 @@ static const char *kam_edit_entry(kam_ctx_t *c, kam_entry_t *e) {
     kam_screen_close(&scr);
     e->cmdline = line;
     return start ? 0 : "";
+}
+
+/* Make e ready to start. Returns 0, or the notice for the menu. */
+static const char *kam_prepare_entry(kam_ctx_t *c, kam_entry_t *e, int edit) {
+    static char own[KAM_CMDLINE_CHARS], line[KAM_CMDLINE_CHARS];
+    if (e->recovery) {
+        const char *why = kam_entry_line(c, e, own);
+        if (why)
+            return why;
+        if (!kam_recovery_line(line, sizeof(line), own, kam_cfg.recovery))
+            return "KAM: the command line is too long";
+        e->cmdline = line;
+    }
+    return edit ? kam_edit_entry(c, e) : 0;
 }
 
 /* Let the user choose. The password counts for one start: the way back to
@@ -881,9 +901,8 @@ static void kam_choose(kam_ctx_t *c, kam_entry_t *e) {
     for (;;) {
         *e = kam_cfg.list.entries[kam_menu(c->st, timeout, notice, &edit)];
         kam_password_gate(c->st);
-        if (edit)
-            notice = kam_edit_entry(c, e);
-        if (!edit || !notice)
+        notice = kam_prepare_entry(c, e, edit);
+        if (!notice)
             return;
         timeout = KAM_MENU_FOREVER;
     }
@@ -909,11 +928,14 @@ static kam_status_t kam_run(kam_ctx_t *c) {
     kam_load_config(c);
     kam_fsdrv_install(c->bs);
     kam_merge_scan(c);
+    kam_recovery_add(&kam_cfg.list, !kam_secure_boot(c->st));
+    kam_remember_load(c->bs, c->own_root, &kam_cfg.list);
     if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY) {
         kam_log("KAM: nothing bootable found\n");
         return KAM_EFI_NOT_FOUND;
     }
     kam_choose(c, &e);
+    kam_remember_start(c->own_root, &e);
     return kam_boot_entry(c, &e);
 }
 

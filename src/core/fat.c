@@ -257,9 +257,20 @@ static kam_fs_status_t kam_fat_read(kam_fs_t *fs, const kam_node_t *node,
     return KAM_FS_OK;
 }
 
+static kam_fs_status_t kam_fat_where(kam_fs_t *fs, const kam_node_t *node,
+                                     kam_u64 at, kam_u64 *byte) {
+    const kam_fat_t *f = &fs->u.fat;
+    kam_u32 c = 0;
+    if (kam_fat_seek(fs, (kam_u32)node->id, (kam_u32)(at / f->cluster_bytes),
+                     &c) != KAM_FS_OK)
+        return KAM_FS_BROKEN;
+    *byte = kam_cluster_at(f, c) + at % f->cluster_bytes;
+    return KAM_FS_OK;
+}
+
 kam_fs_status_t kam_fat_mount(kam_fs_t *fs) {
     static const kam_fs_ops_t ops = {kam_fat_dir_next, kam_fat_stat,
-                                     kam_fat_read};
+                                     kam_fat_read, kam_fat_where};
     kam_fat_t *f = &fs->u.fat;
     kam_u8 b[KAM_SECTOR];
     if (kam_blk_read(fs->blk, 0, b, sizeof(b)))

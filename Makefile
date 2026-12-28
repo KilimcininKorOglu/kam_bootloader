@@ -44,6 +44,8 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-bios-cfgvol test-bios-home test-bios-gpt test-bios-core test-bios-highram \
   test-bios-linux test-bios-badlinux \
+  test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
+  test-bios-statedeny \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
   test-bios-edit test-installed-x64 \
@@ -116,7 +118,7 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
                 config entries menu sha256 fsdriver fs blk part ext fat \
-                findbls bls version pe edit
+                findbls bls version pe edit recovery state remember mem
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -464,9 +466,15 @@ $(BUILD)/unit_bls: tests/unit_bls.c $(wildcard src/core/*.c) $(KAM_HEADERS)
 	cc -I include tests/unit_bls.c $(wildcard src/core/*.c) -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
-unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls
+$(BUILD)/unit_state: tests/unit_state.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	cc -I include tests/unit_state.c $(wildcard src/core/*.c) -o $@ \
+	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+
+unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls $(BUILD)/unit_state
 	./$(BUILD)/unittest
 	./$(BUILD)/unit_bls
+	./$(BUILD)/unit_state
 	python3 tests/test_tools.py
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO \
@@ -725,7 +733,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
                entries menu sha256 fs blk part ext fat findbls bls version \
-               edit)
+               edit recovery state remember mem)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
@@ -961,6 +969,7 @@ include fstest.mk
 include blstest.mk
 include edittest.mk
 include insttest.mk
+include statetest.mk
 
 clean:
 	rm -rf $(BUILD)

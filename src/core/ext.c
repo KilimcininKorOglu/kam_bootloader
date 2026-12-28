@@ -11,8 +11,10 @@
 
 #define KAM_COMPAT_SPARSE2 0x200u
 #define KAM_RO_SPARSE 0x1u
+#define KAM_RO_SHARED 0x4000u /* files may share blocks */
 
 #define KAM_INCOMPAT_FILETYPE 0x2u
+#define KAM_INCOMPAT_RECOVER 0x4u /* the journal holds newer blocks */
 #define KAM_INCOMPAT_META_BG 0x10u
 #define KAM_INCOMPAT_64BIT 0x80u
 /* Features that change nothing for a reader, or that this one knows:
@@ -24,6 +26,8 @@
 #define KAM_EXT_ENCRYPT 0x800u
 #define KAM_EXT_EXTENTS 0x80000u
 #define KAM_EXT_INLINE 0x10000000u
+/* Append only, compressed, immutable, data in the journal, verity. */
+#define KAM_EXT_NO_WRITE 0x104034u
 
 #define KAM_EXT_MAP_BYTES 60u /* i_block */
 #define KAM_EXT_DIRECT 12u
@@ -345,6 +349,22 @@ static kam_fs_status_t kam_ext_read(kam_fs_t *fs, const kam_node_t *node,
     return KAM_FS_OK;
 }
 
+/* A hole or a block that was never written has no data to replace. */
+static kam_fs_status_t kam_ext_where(kam_fs_t *fs, const kam_node_t *node,
+                                     kam_u64 at, kam_u64 *byte) {
+    const kam_ext_t *e = &fs->u.ext;
+    kam_run_t run;
+    kam_fs_status_t s;
+    if ((e->incompat & KAM_INCOMPAT_RECOVER) ||
+        (e->ro_compat & KAM_RO_SHARED) || (node->flags & KAM_EXT_NO_WRITE))
+        return KAM_FS_UNSUPPORTED;
+    s = kam_ext_map(fs, node, at / e->block, &run);
+    if (s != KAM_FS_OK)
+        return s;
+    *byte = run.block * e->block + at % e->block;
+    return run.block ? KAM_FS_OK : KAM_FS_UNSUPPORTED;
+}
+
 /* ---------------- directories ---------------- */
 
 /* Length of the record at pos, or 0 when it cannot be right. The tables of
@@ -388,7 +408,7 @@ static kam_fs_status_t kam_ext_next(kam_fs_t *fs, const kam_node_t *dir,
 
 kam_fs_status_t kam_ext_mount(kam_fs_t *fs) {
     static const kam_fs_ops_t ops = {kam_ext_next, kam_ext_stat,
-                                     kam_ext_read};
+                                     kam_ext_read, kam_ext_where};
     kam_ext_t *e = &fs->u.ext;
     kam_u8 s[0x254];
     if (kam_blk_read(fs->blk, KAM_EXT_SUPER, s, sizeof(s)) ||

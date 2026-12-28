@@ -238,11 +238,35 @@ check_entries() {
     [ -f "$1" ] || die "no kernel found in /boot"
 }
 
+# The kernel options of the recovery entries. Ubuntu has a rescue menu of its
+# own: root has no password there, so "single" would not let anybody in.
+recovery_words() {
+    for r_dir in /usr/lib/systemd /lib/systemd; do
+        [ ! -f "$r_dir/system/friendly-recovery.service" ] || {
+            echo "recovery nomodeset"
+            return
+        }
+    done
+    echo "single nomodeset"
+}
+
+# KAM writes the entry that was started last over these bytes. It never makes
+# the file or changes its size.
+write_memory() { # DIRECTORY
+    [ ! -f "$1/STATE" ] || [ "$(wc -c <"$1/STATE")" -ne 512 ] || return 0
+    {
+        printf KAMSTATE
+        dd if=/dev/zero bs=504 count=1 2>/dev/null
+    } >"$1/STATE.new"
+    replace "$1/STATE.new" "$1/STATE"
+}
+
 write_config() { # DIRECTORY
     mkdir -p "$1"
+    write_memory "$1"
     [ ! -f "$1/KAM.INI" ] || return 0
     printf '%s\n' '# Settings of KAM. The kernels need no lines here.' \
-        'timeout 5' >"$1/KAM.INI.new"
+        'timeout 5' "recovery $(recovery_words)" >"$1/KAM.INI.new"
     replace "$1/KAM.INI.new" "$1/KAM.INI"
 }
 
@@ -589,7 +613,7 @@ do_uninstall() {
     [ -n "$MODE" ] || die "KAM is not installed"
     "uninstall_$MODE"
     remove_entries
-    rm -f "$STATE"
+    rm -f "$STATE" "${ESP:-/boot}/KAM/STATE"
     say "your settings (KAM.INI, $CMDLINE) and $STATE_DIR stay on the disk"
 }
 

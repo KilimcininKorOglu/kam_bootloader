@@ -6,6 +6,7 @@ static const kam_char16 kam_no_path[1] = {0};
 
 kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind) {
     kam_entry_t *e;
+    kam_usize i;
     if (l->count >= KAM_LIST_MAX) {
         l->skipped++;
         return 0;
@@ -26,6 +27,11 @@ kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind) {
     e->vol = 0;
     e->menu = 0;
     e->opens = 0;
+    e->uki = 0;
+    e->recovery = 0;
+    e->mark = KAM_MARK_NONE;
+    for (i = 0; i < KAM_ID_BYTES; i++)
+        e->id[i] = 0;
     return e;
 }
 

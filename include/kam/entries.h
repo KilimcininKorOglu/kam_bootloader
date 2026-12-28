@@ -15,6 +15,7 @@
 #define KAM_CMDLINE_CHARS 4096u
 #define KAM_VOLUME_CHARS 64u
 #define KAM_INITRD_MAX 8u       /* files of one entry */
+#define KAM_ID_BYTES 16u
 
 typedef enum kam_entry_kind {
     KAM_ENTRY_ELF,
@@ -23,6 +24,13 @@ typedef enum kam_entry_kind {
     KAM_ENTRY_LINUX,
     KAM_ENTRY_MENU /* opens the submenu opens */
 } kam_entry_kind_t;
+
+/* What the menu shows in front of a label, see state.h. */
+typedef enum kam_mark {
+    KAM_MARK_NONE,
+    KAM_MARK_LAST,  /* started last */
+    KAM_MARK_BEFORE /* the one before it */
+} kam_mark_t;
 
 typedef struct kam_entry {
     kam_entry_kind_t kind;
@@ -41,6 +49,10 @@ typedef struct kam_entry {
     kam_u32 vol;      /* volume tag for display (0 = ours first) */
     kam_u32 menu;     /* the menu that shows the entry, 0 = main */
     kam_u32 opens;
+    int uki;      /* a kernel in one file, with its own command line */
+    int recovery; /* cmdline becomes that of recovery.h at the start */
+    kam_mark_t mark;
+    kam_u8 id[KAM_ID_BYTES]; /* see state.h */
 } kam_entry_t;
 
 typedef struct kam_list {

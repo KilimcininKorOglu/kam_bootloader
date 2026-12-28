@@ -33,4 +33,8 @@ int kam_disk_open(kam_disk_t *d, kam_bios_call_fn call, kam_u32 drive);
 /* kam_disk_read_fn: ctx is a kam_disk_t, lba counts 512-byte sectors. */
 int kam_disk_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf);
 
+/* Write one sector of 512 bytes. 0 = ok. Refused when the sectors of the
+ * drive are larger. */
+int kam_disk_write(const kam_disk_t *d, kam_u64 lba, const kam_u8 *buf);
+
 #endif

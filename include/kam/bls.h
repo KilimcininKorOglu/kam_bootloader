@@ -20,6 +20,13 @@
 #define KAM_GRUBENV_BYTES 1024u
 #define KAM_OSREL_BYTES 4096u
 
+/* Rank of an entry of another disk, or above it. */
+#define KAM_RANK_FOREIGN 2u
+
+static inline int kam_bls_foreign(const kam_entry_t *e) {
+    return e->rank >= KAM_RANK_FOREIGN;
+}
+
 /* Where the files of one volume lie. A system without a boot partition has
  * them below /boot. */
 #define KAM_BLS_BASES 2u

@@ -53,6 +53,9 @@ typedef struct kam_fs_ops {
     /* n bytes from at, which lie inside of the file. */
     kam_fs_status_t (*read)(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
                             kam_u8 *dst, kam_u64 n);
+    /* The byte address of at in the volume, for a write in place. */
+    kam_fs_status_t (*where)(kam_fs_t *fs, const kam_node_t *node,
+                             kam_u64 at, kam_u64 *byte);
 } kam_fs_ops_t;
 
 typedef struct kam_fat {
@@ -115,6 +118,11 @@ kam_fs_status_t kam_fs_find(kam_fs_t *fs, const kam_char16 *path,
 /* n bytes from at. BROKEN when they do not lie inside of the file. */
 kam_fs_status_t kam_fs_read(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
                             void *dst, kam_u64 n);
+
+/* The disk sector with the 512 bytes of the file from at on, which can be
+ * written over. UNSUPPORTED when that would need more than these bytes. */
+kam_fs_status_t kam_fs_where(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
+                             kam_u64 *lba);
 
 /* 1 = want is the UUID or the label of the volume, ASCII case ignored for
  * the UUID. */

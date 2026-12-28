@@ -186,6 +186,71 @@ class ExtTest(unittest.TestCase):
             r = fscheck(img, 'find', path)
             self.assertEqual(r.stdout.splitlines()[1:], [want], path)
 
+    def debugfs(self, img: str, *commands: str) -> str:
+        """The answers of debugfs, which exits with 0 on an error too."""
+        args = [x for c in commands for x in ('-R', c)]
+        r = subprocess.run([os.path.join(os.path.dirname(MKE2FS),
+                                         'debugfs'), '-w', *args, img],
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+        return r.stdout
+
+    def where(self, img: str, path: str) -> str:
+        r = fscheck(img, 'where', path)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-2000:])
+        return r.stdout.splitlines()[1]
+
+    def small_tree(self) -> str:
+        tree = os.path.join(self.tmp.name, 'where')
+        if not os.path.isdir(tree):
+            write(tree, 'before', b'x' * 5000)
+            write(tree, 'STATE', b'KAMSTATE' + bytes(504))
+            write(tree, 'short', b'KAMSTATE')
+            write_holes(tree, 'hole', {8192: b'z' * 4096}, 12288)
+        return tree
+
+    def test_write_place(self) -> None:
+        """debugfs names the block of the file."""
+        for kind, size in (('ext4', 1024), ('ext4', 4096), ('ext2', 1024)):
+            img = self.image(f'where-{kind}-{size}', self.small_tree(), '-t',
+                             kind, '-b', str(size))
+            block = int(self.debugfs(img, 'bmap /STATE 0'))
+            self.assertEqual(self.where(img, '/STATE'),
+                             f'sector {block * size // 512}')
+
+    def test_write_refused(self) -> None:
+        """Places where a write of 512 bytes would lose data, or would need
+        a change of the file system. 2 = broken, 3 = unsupported."""
+        img = self.image('nowhere', self.small_tree(), '-t', 'ext4')
+        self.assertEqual(self.where(img, '/none'), 'status 1')
+        self.assertEqual(self.where(img, '/'), 'status 2')
+        self.assertEqual(self.where(img, '/short'), 'status 2')
+        self.assertEqual(self.where(img, '/hole'), 'status 3')
+        # Extents, and the flag for data in the journal.
+        self.debugfs(img, 'set_inode_field /STATE flags 0x84000')
+        self.assertEqual(self.where(img, '/STATE'), 'status 3')
+        self.debugfs(img, 'set_inode_field /STATE flags 0x80010')
+        self.assertEqual(self.where(img, '/STATE'), 'status 3')
+        self.debugfs(img, 'set_inode_field /STATE flags 0x80000')
+        self.assertTrue(self.where(img, '/STATE').startswith('sector '))
+        # A crash: the journal may hold a newer copy of the block.
+        self.debugfs(img, 'feature needs_recovery')
+        self.assertEqual(self.where(img, '/STATE'), 'status 3')
+
+    def test_write_inline(self) -> None:
+        """The data is in the inode, next to other fields."""
+        img = self.image('inline', self.small_tree(), '-t', 'ext4', '-I',
+                         '1024', '-O', 'inline_data')
+        self.assertIn('0x10000000', self.debugfs(img, 'stat /STATE'))
+        self.assertEqual(self.where(img, '/STATE'), 'status 3')
+
+    def test_write_unwritten(self) -> None:
+        """fallocate gives blocks that still read as zeros."""
+        img = self.image('unwritten', self.small_tree(), '-t', 'ext4')
+        self.debugfs(img, 'fallocate /hole 0 0')
+        self.assertEqual(self.where(img, '/hole'), 'status 3')
+
     def test_refused(self) -> None:
         """A feature that KAM does not know stops the mount."""
         img = self.image('refused', self.tree, '-t', 'ext4')

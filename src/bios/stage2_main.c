@@ -12,6 +12,7 @@
 #include "kam/bios_core.h"
 #include "kam/bios_bls.h"
 #include "kam/bios_linux.h"
+#include "kam/bios_remember.h"
 #include "kam/config.h"
 #include "kam/edit.h"
 #include "kam/elf.h"
@@ -19,6 +20,7 @@
 #include "kam/menu.h"
 #include "kam/part.h"
 #include "kam/password.h"
+#include "kam/state.h"
 
 #define KAM_CD_SECTOR 4u /* in 512-byte sectors */
 #define KAM_EFI_PLATFORM 0xEFu
@@ -53,6 +55,10 @@ static const kam_char16 KAM_INI_PATH[KAM_HOMES][20] = {
     {'\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0},
     {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.',
      'I', 'N', 'I', 0}};
+static const kam_char16 KAM_STATE_PATH[KAM_HOMES][20] = {
+    {'\\', 'K', 'A', 'M', '\\', 'S', 'T', 'A', 'T', 'E', 0},
+    {'\\', 'b', 'o', 'o', 't', '\\', 'K', 'A', 'M', '\\', 'S', 'T', 'A', 'T',
+     'E', 0}};
 static const kam_char16 KAM_KERNEL_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'K', 'E', 'R', 'N',
     'E',  'L', '.', 'E', 'L',  'F', 0};
@@ -110,12 +116,16 @@ static int kam_has_config(void) {
     return 0;
 }
 
+static int kam_home; /* index of the directory with KAM.INI */
+
 /* The first KAM.INI, also one that cannot be read. */
 static kam_fs_status_t kam_find_ini(kam_node_t *f) {
     kam_fs_status_t s = KAM_FS_MISSING;
     int i;
-    for (i = 0; i < KAM_HOMES && s == KAM_FS_MISSING; i++)
+    for (i = 0; i < KAM_HOMES && s == KAM_FS_MISSING; i++) {
         s = kam_fs_find(&kam_own.fs, KAM_INI_PATH[i], f);
+        kam_home = s == KAM_FS_MISSING ? 0 : i;
+    }
     return s;
 }
 
@@ -353,11 +363,11 @@ static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice,
     kam_usize sel;
     *edit = 0;
     if (timeout == 0) {
-        sel = kam_menu_default(&kam_cfg.list, kam_cfg.def);
+        sel = kam_state_default(&kam_cfg);
     } else {
         kam_last_second = kam_seconds();
-        sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout, kam_cfg.def,
-                           notice, edit);
+        sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout,
+                           kam_state_default(&kam_cfg), notice, edit);
         kam_cons_clear();
     }
     return &kam_cfg.list.entries[sel];
@@ -378,6 +388,18 @@ static const char *kam_edit_entry(kam_entry_t *e) {
     start = kam_edit_run(&kam_scr, e->label, line, sizeof(line));
     kam_cons_clear();
     return start ? 0 : "";
+}
+
+/* Make e ready to start. Returns 0, or the notice for the menu. */
+static const char *kam_prepare_entry(kam_entry_t *e, int edit) {
+    static char line[KAM_CMDLINE_CHARS];
+    if (e->recovery) {
+        if (!kam_recovery_line(line, sizeof(line), e->cmdline,
+                               kam_cfg.recovery))
+            return "KAM: the command line is too long";
+        e->cmdline = line;
+    }
+    return edit ? kam_edit_entry(e) : 0;
 }
 
 /* ---------------- password ---------------- */
@@ -489,6 +511,7 @@ static const char *kam_boot(const kam_entry_t *e) {
     fs = kam_entry_volume(e);
     if (!fs)
         return "KAM: no such volume on the boot drive";
+    kam_remember_start(&kam_disk, e);
     return e->kind == KAM_ENTRY_LINUX ? kam_boot_linux(e, fs)
                                       : kam_boot_elf(e, fs);
 }
@@ -522,6 +545,9 @@ kam_bios_main(const kam_handoff_t *hand) {
     kam_load_config();
     kam_add_bls();
     kam_add_default();
+    kam_recovery_add(&kam_cfg.list, 0);
+    kam_remember_load(&kam_disk, &kam_own.fs, KAM_STATE_PATH[kam_home],
+                      &kam_cfg.list);
     if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY)
         kam_halt("KAM: nothing bootable found, halting\n");
     /* An entry that cannot start leads back to the menu. */
@@ -529,7 +555,7 @@ kam_bios_main(const kam_handoff_t *hand) {
         int edit;
         kam_entry_t e = *kam_menu(timeout, notice, &edit);
         kam_password_gate(); /* counts for one start, also an edited one */
-        notice = edit ? kam_edit_entry(&e) : 0;
+        notice = kam_prepare_entry(&e, edit);
         if (!notice)
             notice = kam_boot(&e);
     }

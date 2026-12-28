@@ -91,7 +91,15 @@ rm /boot/vmlinuz-6.99.0-test /boot/initrd.img-6.99.0-test
 '''
 
 # GRUB adds BOOT_IMAGE= to the options, so without it KAM started the kernel.
-BY_KAM = 'fails grep BOOT_IMAGE= /proc/cmdline\n'
+BY_KAM = r'''fails grep BOOT_IMAGE= /proc/cmdline
+state=/boot/efi/KAM/STATE
+[ -e $state ] || state=/boot/KAM/STATE
+[ "$(wc -c < $state)" = 512 ]
+[ "$(head -c 8 $state)" = KAMSTATE ]
+# KAM remembers the kernel that it started, not the recovery entry.
+[ "$(dd if=$state bs=1 skip=16 count=16 | tr -d "\\0" | wc -c)" -gt 8 ]
+[ "$(dd if=$state bs=1 skip=32 count=16 | tr -d "\\0" | wc -c)" = 0 ]
+'''
 BY_HAND = BY_KAM + 'kam-install uninstall\n'
 BY_PACKAGE = BY_KAM + r'''
 dpkg -r kam-bootloader
@@ -104,6 +112,8 @@ area > /root/now
 cmp /root/now /root/start
 [ ! -e /boot/loader ]
 [ ! -e /boot/efi/EFI/KAM ]
+[ ! -e /boot/KAM/STATE ]
+[ ! -e /boot/efi/KAM/STATE ]
 [ -s /etc/kernel/cmdline ]
 '''
 NO_ENTRY = 'efibootmgr > /root/efi\nfails grep KAM /root/efi\n'
@@ -262,6 +272,8 @@ CONFIRM = ['Press any key', r'\r', 'Enroll MOK', r'\d\r', 'Continue', r'\d\r',
            r'\r', 'GRUB', '', 'login:']
 WITH_KAM = ['Booting 1 in', '', 'login:']
 WITH_GRUB = ['GRUB', '', 'login:']
+# The last item of the menu, then its first entry.
+RECOVERY = ['Booting 1 in', r'\u\r', 'Recovery', r'\r']
 
 
 class Failed(Exception):
@@ -403,6 +415,7 @@ def cycle(m: Machine, install: str, uninstall: str) -> None:
     m.job('setup', SETUP, direct=True)
     m.job('install', options_line(m) + install)
     m.boot('kam', WITH_KAM)
+    m.boot('recovery', RECOVERY + [m.a.rescue])
     m.job('uninstall', uninstall)
     m.boot('grub', WITH_GRUB)
 
@@ -537,6 +550,11 @@ def prepare(a: argparse.Namespace, work: str) -> None:
              f'{os.path.join(work, out)}', volume])
     head = run([os.path.join(a.e2fsprogs, 'dumpe2fs'), '-h', root])
     a.root_uuid = re.findall(r'Filesystem UUID:\s+(\S+)', head)[0]
+    # Ubuntu has a menu for it. Debian asks for the password of root, which the
+    # image does not have.
+    units = run([debugfs, '-R', 'ls -p /usr/lib/systemd/system/', root])
+    a.rescue = ('Recovery Menu' if '/friendly-recovery.service/' in units else
+                'root account is locked')
     if own_boot:
         os.remove(boot)
 

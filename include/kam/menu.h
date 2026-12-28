@@ -85,8 +85,9 @@ kam_usize kam_menu_default(const kam_list_t *list, kam_usize def);
 /* The text of item i, "1) label [elf]". line has KAM_LINE_MAX + 1 units. */
 void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line);
 
-/* Show the menu until the user or the countdown decides. list has at least
- * one entry that is not a submenu. notice: one more line, may be "".
+/* Show the menu until the user or the countdown decides. def is the entry
+ * for the countdown, also one of a submenu. notice: one more line, may be
+ * "".
  * *edit = 1: the user wants to change the command line first. */
 kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
                        kam_usize timeout, kam_usize def, const char *notice,
