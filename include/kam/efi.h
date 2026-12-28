@@ -14,6 +14,16 @@ typedef struct kam_guid {
     kam_u8  data4[8];
 } kam_guid_t;
 
+static inline int kam_guid_eq(const kam_guid_t *a, const kam_guid_t *b) {
+    const kam_u8 *x = (const kam_u8 *)a, *y = (const kam_u8 *)b;
+    kam_usize i;
+    for (i = 0; i < sizeof(*a); i++) {
+        if (x[i] != y[i])
+            return 0;
+    }
+    return 1;
+}
+
 typedef void *kam_handle_t;
 
 /* EFI_STATUS: top bit = error. */
@@ -82,9 +92,19 @@ typedef struct kam_system_table {
     void                   *con_err;             /* offset 80 */
     void                   *runtime;             /* offset 88 */
     kam_boot_services_t    *boot;               /* offset 96 */
+    kam_usize               config_count;       /* offset 104 */
+    const struct kam_config_table *config;      /* offset 112 */
 } kam_system_table_t;
 
-KAM_STATIC_ASSERT(sizeof(kam_system_table_t) == 104, system_table_size);
+KAM_STATIC_ASSERT(sizeof(kam_system_table_t) == 120, system_table_size);
+
+/* EFI_CONFIGURATION_TABLE. */
+typedef struct kam_config_table {
+    kam_guid_t guid;
+    void *table;
+} kam_config_table_t;
+
+KAM_STATIC_ASSERT(sizeof(kam_config_table_t) == 24, config_table_size);
 
 /* UEFI entry signature: efi_main(ImageHandle, SystemTable). */
 typedef kam_status_t (*kam_efi_entry_t)(kam_handle_t, kam_system_table_t *);
@@ -164,6 +184,10 @@ static const kam_guid_t KAM_GUID_DEVPATH = {
 static const kam_guid_t KAM_GUID_FILE_INFO = {
     0x09576E92, 0x6D3F, 0x11D2,
     {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+
+static const kam_guid_t KAM_GUID_ACPI20 = {
+    0x8868E871, 0xE4F1, 0x11D3,
+    {0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81}};
 
 static const kam_guid_t KAM_GUID_LOAD_FILE2 = {
     0x4006C0C1, 0xFCB3, 0x403E,

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "kam/acpi.h"
 #include "kam/elf.h"
 #include "kam/config.h"
 #include "kam/console.h"
@@ -464,7 +465,58 @@ static void test_console(void) {
     CHECK(strcmp(out_text, "\r\na\r\n\r\nb") == 0);
 }
 
+static kam_u8 acpi_rsdp[36], acpi_xsdt[52], acpi_spcr[80];
+
+/* Tables written from the ACPI specification (RSDP, XSDT) and the SPCR
+ * specification, with a PL011 at 0x87E024000000. */
+static void acpi_tables(void) {
+    memset(acpi_rsdp, 0, sizeof(acpi_rsdp));
+    memset(acpi_xsdt, 0, sizeof(acpi_xsdt));
+    memset(acpi_spcr, 0, sizeof(acpi_spcr));
+    memcpy(acpi_rsdp, "RSD PTR ", 8);
+    acpi_rsdp[15] = 2;
+    elf_set64(acpi_rsdp + 24, (kam_u64)(kam_usize)acpi_xsdt);
+    memcpy(acpi_xsdt, "XSDT", 4);
+    acpi_xsdt[4] = sizeof(acpi_xsdt);
+    elf_set64(acpi_xsdt + 36, (kam_u64)(kam_usize)acpi_xsdt);
+    elf_set64(acpi_xsdt + 44, (kam_u64)(kam_usize)acpi_spcr);
+    memcpy(acpi_spcr, "SPCR", 4);
+    acpi_spcr[4] = sizeof(acpi_spcr);
+    acpi_spcr[36] = 3; /* ARM PL011 */
+    elf_set64(acpi_spcr + 44, 0x87E024000000u);
+}
+
+/* A wrong address hangs the machine, so everything that is not surely a
+ * PL011 in system memory must give 0. */
+static void test_acpi(void) {
+    acpi_tables();
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0x87E024000000u);
+    acpi_spcr[36] = 0x0E; /* SBSA generic UART */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0x87E024000000u);
+    acpi_spcr[36] = 0; /* 16550 */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+    acpi_tables();
+    acpi_spcr[40] = 1; /* I/O port space */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+    acpi_tables();
+    acpi_spcr[4] = 44; /* ends before the address */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+    acpi_tables();
+    acpi_xsdt[4] = 44; /* no room for the second entry */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+    acpi_tables();
+    acpi_xsdt[7] = 0xFF; /* absurd length */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+    acpi_tables();
+    elf_set64(acpi_rsdp + 24, 0);
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+    acpi_tables();
+    acpi_rsdp[15] = 0; /* ACPI 1.0 has no XSDT */
+    CHECK(kam_acpi_pl011(acpi_rsdp) == 0);
+}
+
 int main(void) {
+    test_acpi();
     test_console();
     test_sha();
     test_elf();

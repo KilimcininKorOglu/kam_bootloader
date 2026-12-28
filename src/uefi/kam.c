@@ -16,6 +16,7 @@
 #include "kam/linux.h"
 #include "kam/sha256.h"
 #include "kam/bootlog.h"
+#include "kam/acpi.h"
 
 #if defined(__x86_64__)
 #define KAM_ARCH_NAME "x86_64 UEFI"
@@ -508,6 +509,23 @@ static kam_status_t kam_exit_boot(kam_ctx_t *c, kam_fw_map_t *m) {
     return s;
 }
 
+/* Serial port for the lines after ExitBootServices. x86_64 has COM1 at a
+ * fixed address. AArch64 machines have none, so without an ACPI entry the
+ * loader stays silent: a write to a wrong address can hang the machine. */
+static void kam_find_serial(const kam_system_table_t *st) {
+#if defined(__aarch64__)
+    kam_u64 base = 0;
+    kam_usize i;
+    for (i = 0; i < st->config_count && base == 0; i++) {
+        if (kam_guid_eq(&st->config[i].guid, &KAM_GUID_ACPI20))
+            base = kam_acpi_pl011((const kam_u8 *)st->config[i].table);
+    }
+    kam_pl011 = (volatile kam_u32 *)base;
+#else
+    (void)st;
+#endif
+}
+
 /* ELF direct-boot: map, load, ExitBootServices, jump. Never returns once
  * boot services are gone. */
 static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
@@ -526,6 +544,7 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
     s = kam_load_elf(c, path, &entry);
     if (KAM_EFI_ERROR(s))
         return s;
+    kam_find_serial(c->st);
     kam_draw_header(c->bs);
     kam_log_flush(c->own_root);
     s = kam_exit_boot(c, &m);

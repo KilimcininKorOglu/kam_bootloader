@@ -20,7 +20,8 @@ KAM_HEADERS := include/kam/efi.h include/kam/types.h include/kam/console.h \
                include/kam/memmap.h include/kam/elf.h include/kam/raw_serial.h \
                include/kam/scan.h include/kam/iso.h include/kam/config.h \
                include/kam/gop.h include/kam/linux.h \
-               include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h
+               include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h \
+               include/kam/acpi.h
 KERN_HEADERS := include/kam/types.h include/kam/memmap.h \
                 include/kam/elf.h include/kam/raw_serial.h
 
@@ -41,7 +42,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit \
   test-bios-badaddr test-bios-bigmap \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
-  test-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
+  test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64
 	@echo "test-all: full matrix green"
 
@@ -235,6 +236,17 @@ test-aa64: uefi-aa64 kernel-aa64 hello-aa64 testiso
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_aa64.img -nographic -net none -device ramfb
 	python3 tools/fatread.py $(BUILD)/esp_aa64.img KAM/BOOT.LOG | grep -q "exiting boot services"
+	grep -a -q "jumping to kernel" $(BUILD)/test_aa64.log
+
+# --- No ACPI tables: the serial address is unknown, so the loader must not
+# touch one. The test kernel has its own address and still reports.
+test-noacpi-aa64: uefi-aa64 kernel-aa64
+	python3 tools/mkesp.py --out $(BUILD)/esp_noacpi_aa64.img --force --aa64 $(BUILD)/BOOTAA64.EFI --startup-nsh \
+	  --extra $(BUILD)/kernel-aa64.elf:KAM/KERNEL.ELF
+	python3 tools/drive_boot.py $(BUILD)/test_noacpi_aa64.log 90 'KAM-KERNEL-OK' '' 55 -- \
+	  qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_noacpi_aa64.img -nographic -net none -device ramfb
+	! grep -a -q "jumping to kernel" $(BUILD)/test_noacpi_aa64.log
 
 test-iso-x64: esp
 	python3 tools/drive_boot.py $(BUILD)/test_iso_x64.log 40 'KAM-ISO-OK' '3' 20 -- \

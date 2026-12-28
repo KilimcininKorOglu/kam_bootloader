@@ -2,8 +2,9 @@
 #define KAM_RAW_SERIAL_H
 
 /* Bare-metal serial for contexts without firmware: post-ExitBootServices
- * UEFI app and the test kernel. COM1 on x86_64, PL011 on QEMU virt
- * AArch64 (platform-specific; virt-only for now). */
+ * UEFI app and the test kernel. COM1 on x86_64, PL011 on AArch64. The
+ * default PL011 address is the one of QEMU virt, for the test kernel; the
+ * loader sets the address of the machine it runs on. */
 
 #include "types.h"
 #include "cpu.h"
@@ -25,15 +26,18 @@ static inline void kam_raw_putc(char c) {
 
 #elif defined(__aarch64__)
 
-#define KAM_PL011_BASE ((volatile kam_u32 *)0x09000000u)
+/* 0 = no known port, stay silent. */
+static volatile kam_u32 *kam_pl011 = (volatile kam_u32 *)0x09000000u;
 
 static inline void kam_raw_serial_init(void) {
 }
 
 static inline void kam_raw_putc(char c) {
-    while ((KAM_PL011_BASE[0x18 / 4] & (1u << 5)) != 0) {
+    if (!kam_pl011)
+        return;
+    while ((kam_pl011[0x18 / 4] & (1u << 5)) != 0) {
     }
-    KAM_PL011_BASE[0] = (kam_u32)c;
+    kam_pl011[0] = (kam_u32)c;
 }
 
 #else
