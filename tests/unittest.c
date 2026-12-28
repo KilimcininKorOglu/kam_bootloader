@@ -702,6 +702,20 @@ static void test_fat_directories(int fat32) {
     CHECK(fat_find("\\KAM\\KAM.INI", &f) == KAM_FAT_BROKEN);
 }
 
+/* Long-name records with the highest legal number and one above it. The
+ * name buffer must hold the first and the second must not reach it. */
+static void test_fat_long_name_limits(void) {
+    kam_fat_file_t f;
+    kam_u8 *dir;
+    fat_volume(0);
+    dir = cluster(0, 3);
+    long_rec(dir, 0x54, "abcdefghijklm", 0x9D);
+    long_rec(dir + 32, 0x5F, "abcdefghijklm", 0x9D);
+    CHECK(fat_mount() == KAM_FAT_OK);
+    CHECK(fat_find("\\KAM\\KERNEL~1.ELF", &f) == KAM_FAT_OK);
+    CHECK(fat_find("\\KAM\\abcdefghijklm", &f) == KAM_FAT_MISSING);
+}
+
 static void test_fat_boot_sector(void) {
     boot_sector(0)[13] = 3; /* no power of two */
     put16(sec(VOL) + 19, 36 + 3 * 4200);
@@ -733,6 +747,7 @@ static void test_fat(void) {
         test_fat_files(fat32);
         test_fat_directories(fat32);
     }
+    test_fat_long_name_limits();
     test_fat_boot_sector();
 }
 

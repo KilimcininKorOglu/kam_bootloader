@@ -438,10 +438,11 @@ test-otherloader-x64: esp $(BUILD)/esp_other.img
 	  -drive format=raw,file=$(BUILD)/esp.img \
 	  -drive format=raw,file=$(BUILD)/esp_other.img -nographic -net none
 
-# --- Kernel file with a long name and more than 128KB
+# --- Kernel file with a long name and more than 128KB. The code comes after
+# 192KB, so a loader that gets a later part of the file wrong cannot pass.
 $(BUILD)/kernel-big.elf: $(BUILD)/kernel-x64.elf
-	cp $< $@
-	dd if=/dev/zero bs=1024 count=300 >> $@ 2>/dev/null
+	$(LD_LLD) -T linker/kernel_x64.ld --defsym=KAM_PAD=0x30000 -o $@ \
+	  $(BUILD)/kam_kernel_x64.o
 
 $(BUILD)/testcfg-big.ini:
 	@mkdir -p $(BUILD)

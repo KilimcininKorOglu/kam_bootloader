@@ -5,7 +5,8 @@ SECTIONS
 {
     /* test-bios-badaddr links the kernel elsewhere with --defsym. */
     . = DEFINED(KAM_BASE) ? KAM_BASE : 0x100000;
-    .text : { *(.text*) }
+    /* kernel-big.elf has its code after KAM_PAD bytes. */
+    .text : { . += DEFINED(KAM_PAD) ? KAM_PAD : 0; *(.text*) }
     .rodata : { *(.rodata*) }
     .data : { *(.data*) }
     .bss : { *(.bss*) *(COMMON*) }
