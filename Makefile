@@ -345,9 +345,10 @@ test-parts-x64: $(BUILD)/esp_parts.img
 
 # --- Host unit tests (pure logic + image structure, no firmware)
 $(BUILD)/unittest: tests/unittest.c src/uefi/iso.c src/uefi/config.c src/uefi/sha256.c include/kam/*.h
-	cc -I include tests/unittest.c src/uefi/iso.c src/uefi/config.c src/uefi/sha256.c -o $@ -Wall -Wextra
+	cc -I include tests/unittest.c src/uefi/iso.c src/uefi/config.c src/uefi/sha256.c -o $@ \
+	  -g -fsanitize=address -fno-sanitize-recover=all -Wall -Wextra
 
-unittest: testiso $(BUILD)/unittest
+unittest: testiso esp $(BUILD)/unittest
 	./$(BUILD)/unittest
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO \
