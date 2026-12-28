@@ -16,8 +16,6 @@ typedef signed long long   kam_i64;
 typedef kam_u64 kam_usize;
 typedef kam_u64 kam_uintn; /* UEFI UINTN: 64-bit on both targets */
 
-#define KAM_NULL ((void *)0)
-
 #define KAM_STATIC_ASSERT(cond, msg) typedef char kam_assert_##msg[(cond) ? 1 : -1]
 
 KAM_STATIC_ASSERT(sizeof(kam_u8) == 1, u8_size);
