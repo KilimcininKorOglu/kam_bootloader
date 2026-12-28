@@ -118,10 +118,11 @@ static void kam_menu_print(kam_usize count) {
 /* Entry index for a menu key, count when the key selects nothing. */
 static kam_usize kam_menu_key(kam_char16 c, kam_usize count) {
     kam_usize sel = count;
+    c = kam_fold(c);
     if (c >= '1' && c <= '9')
         sel = (kam_usize)(c - '1');
-    else if (c >= 'a' && c <= 'f')
-        sel = (kam_usize)(9 + c - 'a');
+    else if (c >= 'A' && c <= 'Z')
+        sel = (kam_usize)(9 + c - 'A');
     return sel < count ? sel : count;
 }
 
@@ -163,7 +164,7 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize count,
     kam_log_u64(def + 1);
     kam_log(" in ");
     kam_log_u64(timeout);
-    kam_log(count > 9 ? "s, press 1-9,a-f.\n" : "s, press 1-9.\n");
+    kam_log(count > 9 ? "s, press 1-9,a-g.\n" : "s, press 1-9.\n");
     return kam_menu_wait(st, count, timeout, def);
 }
 
@@ -771,7 +772,7 @@ static void kam_copy_entry(kam_entry_t *dst, const kam_entry_t *src) {
 
 /* Append scanned files that the config does not list already. */
 static void kam_merge_scan(kam_ctx_t *c) {
-    kam_usize n = kam_scan_all(c->bs, c->image, kam_scanout, KAM_SCAN_MAX);
+    kam_usize n = kam_scan_all(c->bs, c->our_dev, kam_scanout, KAM_SCAN_MAX);
     kam_usize i;
     for (i = 0; i < kam_cfg.count; i++)
         kam_cfg.entries[i].dev = c->our_dev; /* the config has no volumes */
