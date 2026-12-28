@@ -5,7 +5,7 @@ Linux writes this tree to the images (tests/mkfixtures.py), and the tests
 write it to a directory of the host to know what has to be there. So the
 content must be the same on every machine. It also has to pack well: the
 images are in the repository.
-Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system
+Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system|live
        fixture_tree.py PARTITION wraps
 """
 import os
@@ -15,7 +15,8 @@ import sys
 from typing import Dict
 
 # Placeholders that a boot test replaces with a real file (fill_image.py).
-FILLS = {'vmlinuz': 65536, 'KERNEL.ELF': 262144, 'KAM.INI': 4096}
+FILLS = {'vmlinuz': 65536, 'KERNEL.ELF': 262144, 'KAM.INI': 4096,
+         'loopback.cfg': 4096}
 
 
 def write(root: str, name: str, data: bytes) -> None:
@@ -113,6 +114,13 @@ def make_boot(root: str) -> None:
     os.symlink('/boot/initrd.img-6.12.1', os.path.join(root, 'initrd.img'))
 
 
+def make_live(root: str) -> None:
+    """The ISO of a Linux live system."""
+    write(root, 'live/vmlinuz', fill('vmlinuz'))
+    write(root, 'live/initrd.img', b'KAM-INITRD-DATA')
+    write(root, 'boot/grub/loopback.cfg', fill('loopback.cfg'))
+
+
 def make_lv(root: str) -> None:
     # No two sectors are the same, so a wrong order shows.
     write(root, 'vmlinuz', b''.join(b'%07d\n' % i for i in range(187500)))
@@ -162,7 +170,8 @@ def wraps(device: str) -> bool:
 
 
 TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot,
-         'lv': make_lv, 'tiny': make_tiny, 'packed': make_packed, 'system': make_system}
+         'lv': make_lv, 'tiny': make_tiny, 'packed': make_packed, 'system': make_system,
+         'live': make_live}
 
 if __name__ == '__main__':
     if sys.argv[2] == 'wraps':

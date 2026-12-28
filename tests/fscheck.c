@@ -66,6 +66,12 @@ static int image_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
     return 0;
 }
 
+/* An ISO image is no volume for the loader, so it is asked for by itself. */
+static kam_fs_status_t mount_any(void) {
+    kam_fs_status_t s = kam_fs_mount(&fs, &blk);
+    return s == KAM_FS_MISSING ? kam_iso9660_mount(&fs, &blk) : s;
+}
+
 static void die(const char *what) {
     printf("FAIL: %s\n", what);
     exit(2);
@@ -228,7 +234,7 @@ static void learn_image(image_t *m) {
     learning = 1;
     budget = 2000;
     kam_blk_init(&blk, image_read, m, 0, m->sectors);
-    if (kam_fs_mount(&fs, &blk) != KAM_FS_OK)
+    if (mount_any() != KAM_FS_OK)
         die("the healthy image does not mount");
     walk("", &fs.root, 0);
     learning = 0;
@@ -250,7 +256,7 @@ static void fuzz(image_t *m, long runs) {
         int n = damage(m, at, old);
         budget = 2000;
         kam_blk_init(&blk, image_read, m, 0, m->sectors);
-        if (kam_fs_mount(&fs, &blk) == KAM_FS_OK) {
+        if (mount_any() == KAM_FS_OK) {
             mounted++;
             find(paths[random64() % (kam_u64)path_count]);
             where(m, paths[random64() % (kam_u64)path_count]);
@@ -586,7 +592,7 @@ static image_t load(const char *path) {
 static int run_volume(image_t *m, int argc, char **argv) {
     kam_fs_status_t s;
     kam_blk_init(&blk, image_read, m, 0, m->sectors);
-    s = kam_fs_mount(&fs, &blk);
+    s = mount_any();
     if (s != KAM_FS_OK) {
         printf("mount %d\n", (int)s);
         return 1;

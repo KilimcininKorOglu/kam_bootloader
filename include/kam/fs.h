@@ -148,6 +148,12 @@ typedef struct kam_btrfs {
     kam_u8 system[2048]; /* chunks from the superblock */
 } kam_btrfs_t;
 
+typedef struct kam_iso9660 {
+    int rock;     /* names and links of Rock Ridge */
+    kam_u32 skip; /* bytes before the entries of a system use area */
+    int joliet;   /* names in UTF-16 */
+} kam_iso9660_t;
+
 struct kam_fs {
     kam_blk_t *blk;
     const kam_fs_ops_t *ops;
@@ -161,6 +167,7 @@ struct kam_fs {
         kam_ext_t ext;
         kam_xfs_t xfs;
         kam_btrfs_t btrfs;
+        kam_iso9660_t cd;
     } u;
     kam_dirent_t entry;     /* work space of kam_fs_find */
     char path[KAM_FS_PATH];
@@ -169,6 +176,10 @@ struct kam_fs {
 
 /* Find out which file system b holds. MISSING = none that KAM reads. */
 kam_fs_status_t kam_fs_mount(kam_fs_t *fs, kam_blk_t *b);
+
+/* The same for an ISO image. Not a part of kam_fs_mount: a CD, or a USB
+ * stick made from one, is no volume with entries or a KAM.INI. */
+kam_fs_status_t kam_iso9660_mount(kam_fs_t *fs, kam_blk_t *b);
 
 /* Next entry of a directory, with its node filled. "." and ".." are left
  * out. *pos is 0 at the start. */

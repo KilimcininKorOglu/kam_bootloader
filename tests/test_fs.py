@@ -724,6 +724,126 @@ class LvmTest(FixtureTest):
         self.assertNotIn(' 0 volumes', r.stdout)
 
 
+class IsoTest(FixtureTest):
+    """Images of xorriso and genisoimage (tests/mkisofixtures.sh)."""
+    FIRST = 'iso9660 uuid= label=my label'
+    BLOCK = 2048
+
+    def files(self, name: str) -> List[str]:
+        r = fscheck(self.image(name))
+        self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-2000:])
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], 'mount ' + self.FIRST)
+        return sorted(lines[1:])
+
+    def test_rock_ridge(self) -> None:
+        self.check('iso-rock', 'full', self.FIRST)
+
+    def test_rock_ridge_of_genisoimage(self) -> None:
+        want = [x for x in expected(self.trees['small'])
+                if not x.startswith('L /long ')]
+        self.assertEqual(self.files('iso-rock2'), want)
+
+    def test_live_system(self) -> None:
+        img = self.image('iso-live')
+        r = fscheck(img)
+        self.assertEqual(r.stdout.splitlines()[0],
+                         'mount iso9660 uuid= label=KAM_LIVE')
+        self.assertEqual(sorted(r.stdout.splitlines()[1:]),
+                         expected(self.trees['live']))
+
+    def test_joliet(self) -> None:
+        want = [x for x in expected(self.trees['small'])
+                if not x.startswith('L ')]
+        self.assertEqual(self.files('iso-joliet'), want)
+
+    def test_plain_names(self) -> None:
+        """Such a disc has short names, but the same files."""
+        want = [x.split()[2:] for x in expected(self.trees['small'])
+                if x.startswith('F ')]
+        found = [x.split()[2:] for x in self.files('iso-plain')
+                 if x.startswith('F ')]
+        self.assertEqual(sorted(found), sorted(want))
+        r = fscheck(self.image('iso-plain'), 'find', '/VMLINUZ')
+        self.assertIn('F /VMLINUZ 40000 ', r.stdout)
+
+    def test_paths(self) -> None:
+        img = self.image('iso-rock')
+        kernel = sha(os.path.join(self.trees['full'], 'boot/vmlinuz-6.12.1'))
+        one = hashlib.sha256(b'x').hexdigest()
+        for path, want in (
+                ('/vmlinuz', f'F /vmlinuz 300001 {kernel} 0'),
+                ('/boot/twice', f'F /boot/twice 300001 {kernel} 0'),
+                ('/longer', f'F /longer 1 {one} 0'),
+                ('/BOOT/one', 'status 1'), ('/boot/one/x', 'status 1'),
+                ('/dead', 'status 1'), ('/circle', 'status 2')):
+            r = fscheck(img, 'find', path)
+            self.assertEqual(r.stdout.splitlines()[1:], [want], path)
+        r = fscheck(img, 'where', '/boot/vmlinuz-6.12.1')
+        self.assertEqual(r.stdout.splitlines()[1:], ['status 3'])
+
+    def record(self, data: bytes, name: bytes) -> int:
+        """The directory record of a file, by its ISO9660 name."""
+        found = [m.start() - 33 for m in re.finditer(re.escape(name), data)
+                 if data[m.start() - 1] == len(name)]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    @staticmethod
+    def put(data: bytearray, at: int, fmt: str, *values: int) -> None:
+        struct.pack_into(fmt, data, at, *values)
+
+    def test_far_file(self) -> None:
+        """A kernel behind the first 4GB of the image."""
+        img = self.image('iso-plain')
+        with open(img, 'rb') as f:
+            data = bytearray(f.read())
+        record = self.record(data, b'vmlinuz')
+        old = struct.unpack_from('<I', data, record + 2)[0] * self.BLOCK
+        kernel = bytes(data[old:old + 40000])
+        block = (5 << 30) // self.BLOCK
+        self.put(data, record + 2, '<I', block)
+        self.put(data, old, '40000x')
+        with open(img, 'wb') as f:
+            f.write(data)
+            f.seek(block * self.BLOCK)
+            f.write(kernel)
+            f.truncate(block * self.BLOCK + 40960)
+        r = fscheck(img, 'find', '/vmlinuz')
+        self.assertEqual(r.stdout.splitlines()[1:], [
+            f'F /vmlinuz 40000 {hashlib.sha256(kernel).hexdigest()} 0'])
+
+    def parts(self, gap: int) -> str:
+        """Files above 4GB have several records: split one that way."""
+        img = self.image('iso-plain')
+        with open(img, 'rb') as f:
+            data = bytearray(f.read())
+        record = self.record(data, b'vmlinuz')
+        size = data[record]
+        block = struct.unpack_from('<I', data, record + 2)[0]
+        end = (record // self.BLOCK + 1) * self.BLOCK
+        second = bytearray(data[record:record + size])
+        self.put(second, 2, '<I', block + 10 + gap)
+        self.put(second, 10, '<I', 40000 - 10 * self.BLOCK)
+        self.put(data, record + 10, '<I', 10 * self.BLOCK)
+        data[record + 25] |= 0x80
+        self.assertEqual(data[end - size:end], bytes(size))
+        data[record + size:end] = second + data[record + size:end - size]
+        with open(img, 'wb') as f:
+            f.write(data)
+        return fscheck(img, 'find', '/vmlinuz').stdout.splitlines()[1]
+
+    def test_file_in_parts(self) -> None:
+        kernel = sha(os.path.join(self.trees['small'], 'vmlinuz'))
+        self.assertEqual(self.parts(0), f'F /vmlinuz 40000 {kernel} 0')
+        self.assertRegex(self.parts(1), r'F /vmlinuz 40000 [0-9a-f]+ 3$')
+
+    def test_damaged(self) -> None:
+        for name in ('iso-rock2', 'iso-joliet', 'iso-plain'):
+            self.fuzz(self.image(name))
+        self.fuzz(self.image('iso-rock'), 300)
+
+
 class LuksTest(FixtureTest):
     """Encrypted disks that cryptsetup made. The passphrases are those of
     mkfixtures.py."""

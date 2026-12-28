@@ -10,6 +10,7 @@ import sys
 from fixture_tree import FILLS, fill
 
 BLOCK = 4096
+TEXT = ('.INI', '.cfg')
 
 
 def replace(image: bytearray, name: str, data: bytes) -> None:
@@ -17,7 +18,7 @@ def replace(image: bytearray, name: str, data: bytes) -> None:
     if len(data) > len(old):
         raise SystemExit(f'fill_image: {name} has room for {len(old)} bytes, '
                          f'not {len(data)}')
-    data = data.ljust(len(old), b'\n' if name.endswith('.INI') else b'\0')
+    data = data.ljust(len(old), b'\n' if name.endswith(TEXT) else b'\0')
     for i in range(0, len(old), BLOCK):
         block = old[i:i + BLOCK]
         at = image.find(block)
