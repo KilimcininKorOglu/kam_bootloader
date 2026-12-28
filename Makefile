@@ -10,8 +10,8 @@ QEMU_AA64_FW ?= /opt/homebrew/share/qemu/edk2-aarch64-code.fd
 LLVM_OBJCOPY := $(LLVM)/llvm-objcopy
 
 CC_BIOS  := $(LLVM)/clang --target=x86_64-unknown-linux-gnu
-# -Os: stage2 has 30KB.
-BCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector -fno-pic \
+# -Os: the loader below 1MB has 14KB.
+BCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -Os -Iinclude -c
 KAM_HEADERS := $(wildcard include/kam/*.h)
@@ -25,7 +25,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -42,6 +42,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
+  test-bios-cfgvol test-bios-gpt test-bios-core \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -701,23 +702,34 @@ $(BUILD)/kernel-x64.elf: $(BUILD)/kam_kernel_x64.o linker/kernel_x64.ld
 $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 	$(LD_LLD) -T linker/kernel_aa64.ld -o $@ $(BUILD)/kam_kernel_aa64.o
 
-# --- BIOS stage2 chain: trampoline (nasm, fixed 2KB) + C payload (fixed 0x8800)
+# --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
+# + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk config \
                entries menu sha256 fs blk part ext fat)
+LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
+
+$(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_BIOS) $(BCFLAGS) -fno-pic $< -o $@
 
 $(BUILD)/%_bios.o: src/bios/%.c $(BIOS_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_BIOS) $(BCFLAGS) $< -o $@
+	$(CC_BIOS) $(BCFLAGS) -fpie $< -o $@
 
 $(BUILD)/%_bios.o: src/core/%.c $(BIOS_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_BIOS) $(BCFLAGS) $< -o $@
+	$(CC_BIOS) $(BCFLAGS) -fpie $< -o $@
 
 # The linker script checks the size.
-$(BUILD)/payload.elf: $(BIOS_OBJS) linker/bios_payload.ld
-	$(LD_LLD) -T linker/bios_payload.ld -o $@ $(BIOS_OBJS)
+$(BUILD)/load.elf: $(LOAD_OBJS) linker/bios_load.ld
+	$(LD_LLD) -T linker/bios_load.ld -o $@ $(LOAD_OBJS)
 
-$(BUILD)/payload.bin: $(BUILD)/payload.elf
+link_core = $(LD_LLD) -pie --no-dynamic-linker -z norelro \
+	  -T linker/bios_core.ld
+$(BUILD)/core.elf: $(BIOS_OBJS) linker/bios_core.ld
+	$(link_core) -o $@ $(BIOS_OBJS)
+
+$(BUILD)/%.flat: $(BUILD)/%.elf
 	$(LLVM_OBJCOPY) -O binary $< $@
 
 $(BUILD)/stage2_tramp.bin: src/bios/stage2.asm
@@ -725,14 +737,18 @@ $(BUILD)/stage2_tramp.bin: src/bios/stage2.asm
 	nasm -f bin $< -o $@
 	@sz=$$(wc -c < $@); test "$$sz" -eq 2048 || (echo "trampoline must be 2048: $$sz"; exit 1)
 
-$(BUILD)/stage2.bin: $(BUILD)/stage2_tramp.bin $(BUILD)/payload.bin
-	cat $(BUILD)/stage2_tramp.bin $(BUILD)/payload.bin > $@
+$(BUILD)/stage2.bin: $(BUILD)/stage2_tramp.bin $(BUILD)/load.flat \
+  $(BUILD)/core.flat tools/mkstage2.py
+	python3 tools/mkstage2.py --tramp $(BUILD)/stage2_tramp.bin \
+	  --load $(BUILD)/load.flat --core $(BUILD)/core.flat --out $@
 
-# A disk that only the BIOS path can start: $(call bios_disk,NAME,EXTRAS)
+# A disk that only the BIOS path can start:
+# $(call bios_disk,NAME,EXTRAS,OPTIONS OF MKUSB,STAGE2)
 bios_disk = python3 tools/mkesp.py --out $(BUILD)/vol_$(1).img --force \
 	  --superfloppy --sectors 16384 $(2) && \
-	python3 tools/mkusb.py --mbr $(BUILD)/mbr.bin --stage2 $(BUILD)/stage2.bin \
-	  --esp $(BUILD)/vol_$(1).img --out $(BUILD)/$(1).img
+	python3 tools/mkusb.py --mbr $(BUILD)/mbr.bin \
+	  --stage2 $(BUILD)/$(or $(4),stage2.bin) \
+	  --esp $(BUILD)/vol_$(1).img --out $(BUILD)/$(1).img $(3)
 
 # Run it: $(call bios_run,NAME,EXPECT,KEYS)
 bios_run = python3 tools/drive_boot.py $(BUILD)/test_$(1).log 25 $(2) '$(3)' 20 -- \
@@ -747,6 +763,31 @@ $(BUILD)/bios.img: $(BIOS_PARTS)
 
 test-bios: bios-img
 	$(call bios_run,bios,'KAM-KERNEL-OK')
+
+# A disk with a GUID partition table: stage2 has a partition of its own.
+test-bios-gpt: $(BIOS_PARTS)
+	$(call bios_disk,bios_gpt,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF,--gpt)
+	$(call bios_run,bios_gpt,'KAM-KERNEL-OK')
+
+# A main program far larger than the room below 1MB would be. The code comes
+# before the padding, its constants after it.
+$(BUILD)/stage2_big.bin: $(BUILD)/stage2.bin
+	$(link_core) --defsym=KAM_PAD=700000 -o $(BUILD)/core_big.elf $(BIOS_OBJS)
+	$(LLVM_OBJCOPY) -O binary $(BUILD)/core_big.elf $(BUILD)/core_big.flat
+	python3 tools/mkstage2.py --tramp $(BUILD)/stage2_tramp.bin \
+	  --load $(BUILD)/load.flat --core $(BUILD)/core_big.flat --out $@
+
+# One changed byte in the middle of the main program stops the boot.
+$(BUILD)/stage2_bad.bin: $(BUILD)/stage2.bin
+	cp $< $@
+	printf 'KAM' | dd of=$@ bs=1 seek=24000 conv=notrunc status=none
+
+test-bios-core: $(BIOS_PARTS) $(BUILD)/stage2_big.bin $(BUILD)/stage2_bad.bin
+	$(call bios_disk,bios_core,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF,,stage2_big.bin)
+	$(call bios_run,bios_core,'KAM-KERNEL-OK')
+	$(call bios_disk,bios_corebad,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF,,stage2_bad.bin)
+	$(call bios_run,bios_corebad,'main program is damaged')
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_corebad.log
 
 # The menu of testcfg.ini: its default entry is an EFI program, which the
 # BIOS path must refuse before it shows the menu again.

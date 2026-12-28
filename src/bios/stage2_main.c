@@ -1,5 +1,5 @@
-/* KAM BIOS stage2 C payload. Runs in 64-bit long mode, entered from
- * stage2.asm. Freestanding.
+/* KAM main program for BIOS. Runs in 64-bit long mode at the top of the
+ * free RAM, where load.c puts it. Freestanding.
  *
  * Flow: find the boot volume -> KAM.INI -> menu -> password -> ELF kernel.
  * Only [kernel] entries can start here, the others need UEFI. */
@@ -9,6 +9,7 @@
 #include "kam/bios_addrs.h"
 #include "kam/bios_call.h"
 #include "kam/bios_console.h"
+#include "kam/bios_core.h"
 #include "kam/config.h"
 #include "kam/elf.h"
 #include "kam/fs.h"
@@ -23,8 +24,21 @@ static kam_disk_t kam_disk;
 static kam_config_t kam_cfg;
 static kam_u8 kam_sector[KAM_CD_SECTOR * KAM_SECTOR];
 static kam_u8 kam_ini[KAM_CONFIG_MAX];
+static kam_u64 kam_top; /* free RAM for kernels ends here: this program */
 
-extern kam_u8 kam_bss_start[], kam_bss_end[]; /* linker/bios_payload.ld */
+/* linker/bios_core.ld. Hidden: their addresses come from the place of the
+ * code, without a relocation. */
+#define KAM_HIDDEN __attribute__((visibility("hidden")))
+typedef struct kam_rela {
+    kam_u64 offset;
+    kam_u64 info;
+    kam_u64 addend;
+} kam_rela_t;
+
+#define KAM_RELA_RELATIVE 8u /* R_X86_64_RELATIVE */
+
+extern KAM_HIDDEN kam_u8 kam_core_base[], kam_bss_start[], kam_bss_end[];
+extern KAM_HIDDEN const kam_rela_t kam_rela_start[], kam_rela_end[];
 
 static const kam_char16 KAM_DIR_PATH[] = {'\\', 'K', 'A', 'M', 0};
 static const kam_char16 KAM_INI_PATH[] = {
@@ -81,6 +95,19 @@ static int kam_has_config(void) {
     return kam_fs_find(&kam_own.fs, KAM_DIR_PATH, &n) != KAM_FS_MISSING;
 }
 
+/* The partition with this UUID or label. */
+static int kam_mount_named(kam_vol_t *v, const char *name) {
+    kam_parts_t parts;
+    kam_part_t p;
+    if (kam_disk.ratio != 1 || !kam_parts_open(&parts, &kam_whole))
+        return 0;
+    while (kam_parts_next(&parts, &p)) {
+        if (kam_mount(v, p.start, p.count) && kam_fs_is(&v->fs, name))
+            return 1;
+    }
+    return 0;
+}
+
 /* The first partition with a \KAM directory, else the first one that KAM
  * can read. */
 static int kam_mount_disk(void) {
@@ -120,28 +147,26 @@ static int kam_mount_cd(void) {
     return 0;
 }
 
-static void kam_open_volume(kam_bios_call_fn call, kam_u32 drive) {
-    if (kam_disk_open(&kam_disk, call, drive))
+/* An installed KAM names its volume. No other one can take its place, or a
+ * second KAM.INI would get around the password. */
+static void kam_open_volume(const kam_handoff_t *hand) {
+    if (kam_disk_open(&kam_disk, hand->call, hand->drive))
         kam_halt("KAM: the BIOS cannot read the boot drive, halting\n");
     kam_blk_init(&kam_whole, kam_disk_read, &kam_disk, 0, kam_disk.sectors);
+    if (hand->config_volume[0]) {
+        if (!kam_mount_named(&kam_own, hand->config_volume))
+            kam_halt("KAM: the volume with KAM.INI is missing, halting\n");
+        return;
+    }
     if (!(kam_disk.ratio == 1 ? kam_mount_disk() : kam_mount_cd()))
         kam_halt("KAM: no readable volume on the boot drive, halting\n");
 }
 
 /* The volume of an entry, 0 = it is not on the boot drive. */
 static kam_fs_t *kam_entry_volume(const kam_entry_t *e) {
-    kam_parts_t parts;
-    kam_part_t p;
     if (e->volume[0] == 0 || kam_fs_is(&kam_own.fs, e->volume))
         return &kam_own.fs;
-    if (kam_disk.ratio != 1 || !kam_parts_open(&parts, &kam_whole))
-        return 0;
-    while (kam_parts_next(&parts, &p)) {
-        if (kam_mount(&kam_picked, p.start, p.count) &&
-            kam_fs_is(&kam_picked.fs, e->volume))
-            return &kam_picked.fs;
-    }
-    return 0;
+    return kam_mount_named(&kam_picked, e->volume) ? &kam_picked.fs : 0;
 }
 
 /* ---------------- entries ---------------- */
@@ -308,15 +333,14 @@ static void kam_password_gate(void) {
 
 /* ---------------- kernel ---------------- */
 
-/* Segments must stay clear of this loader (below 1MB) and of the file they
- * come from, inside the identity-mapped range, and in RAM the BIOS calls
+/* Segments must stay clear of the loader below 1MB, of the file they come
+ * from and of this program above it, inside the identity-mapped range, and in RAM the BIOS calls
  * free. Nothing else owns memory here, so nobody would report a conflict. */
 static int kam_segments_ok(const kam_seg_t *segs, kam_usize n, kam_u64 file) {
     kam_usize i;
     for (i = 0; i < n; i++) {
         kam_u64 end = segs[i].paddr + segs[i].memsz;
-        if (segs[i].paddr < KAM_KERNEL_MIN || end > KAM_MAPPED_END ||
-            end > file ||
+        if (segs[i].paddr < KAM_KERNEL_MIN || end > file ||
             !kam_memmap_holds(kam_map(), segs[i].paddr, segs[i].memsz,
                               KAM_MEM_FREE))
             return 0;
@@ -334,10 +358,9 @@ static const char *kam_load_file(kam_fs_t *fs, const kam_char16 *path,
         return "KAM: kernel file missing";
     if (s != KAM_FS_OK)
         return "KAM: kernel file unreadable";
-    *at = f.size >= KAM_MAPPED_END
-              ? 0
-              : kam_memmap_top(kam_map(), f.size + 1, KAM_KERNEL_MIN,
-                               KAM_MAPPED_END);
+    *at = f.size >= kam_top ? 0
+                            : kam_memmap_top(kam_map(), f.size + 1,
+                                             KAM_KERNEL_MIN, kam_top);
     if (*at == 0)
         return "KAM: kernel file does not fit in free RAM";
     if (kam_fs_read(fs, &f, 0, (kam_u8 *)*at, f.size) != KAM_FS_OK)
@@ -368,20 +391,32 @@ static const char *kam_boot_elf(const kam_entry_t *e) {
     return "";
 }
 
-/* stage2.asm jumps to the first byte of the payload, see the linker
- * script. */
+/* Tables of pointers hold addresses for a program at 0. */
+static void kam_relocate(void) {
+    kam_u64 base = (kam_u64)kam_core_base;
+    const kam_rela_t *r;
+    for (r = kam_rela_start; r < kam_rela_end; r++) {
+        if ((kam_u32)r->info != KAM_RELA_RELATIVE)
+            kam_halt("KAM: the main program is damaged, halting\n");
+        *(kam_u64 *)(base + r->offset) = base + r->addend;
+    }
+}
+
+/* load.c calls the first byte after the header, see the linker script. */
 __attribute__((section(".text.entry"))) void
-kam_bios_main(kam_bios_call_fn call, kam_u32 drive) {
+kam_bios_main(const kam_handoff_t *hand) {
     kam_usize timeout;
     const char *notice = "";
     kam_u8 *p;
     for (p = kam_bss_start; p < kam_bss_end; p++)
         *p = 0;
+    kam_relocate();
+    kam_top = hand->base;
 
     kam_cons_init();
     kam_puts("KAM BIOS stage2\n");
     kam_print_e820(kam_map());
-    kam_open_volume(call, drive);
+    kam_open_volume(hand);
     kam_load_config();
     kam_add_default();
     if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY)

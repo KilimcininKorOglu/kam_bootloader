@@ -6,19 +6,24 @@
  *   0x00600  disk packets for int 13h (KAM_DAP_BASE)
  *   0x05000  memory map, filled by stage2.asm
  *   0x07000  16-bit stack top
- *   0x08000  stage2.asm (2KB), then the C payload at 0x8800
+ *   0x07C00  mbr.asm, with the place of stage2 on the drive
+ *   0x08000  stage2.asm (2KB), then the core loader at 0x8800, up to 0xC000
  *   0x10000  page tables, 3 pages
  *   0x20000  disk buffer for int 13h
- *   0x30000  variables of the C payload (linker/bios_payload.ld)
+ *   0x28000  variables of the core loader (linker/bios_load.ld)
  *   0x90000  64-bit stack top
  *
- * mbr.asm, stage2.asm and the linker script use the same numbers. */
+ * The main program is at the top of the free RAM. mbr.asm, stage2.asm and
+ * the linker script use the same numbers. */
 
-#define KAM_DAP_BASE      0x600u
-#define KAM_E820_BASE     0x5000u
-#define KAM_DISK_BUF      0x20000u
-#define KAM_DISK_BUF_SECTORS 64u      /* 512-byte sectors */
-#define KAM_KERNEL_MIN    0x100000u   /* kernels stay clear of this loader */
-#define KAM_MAPPED_END    0x40000000u /* stage2.asm identity-maps 0..1GB */
+#define KAM_DAP_BASE       0x600u
+#define KAM_E820_BASE      0x5000u
+#define KAM_MBR_STAGE2_LBA 0x7DB0u     /* u64, offset 432 of the MBR */
+#define KAM_CONFIG_VOLUME  0x87C0u     /* text, the end of stage2.asm */
+#define KAM_STAGE2_SECTORS 32u         /* the main program follows */
+#define KAM_DISK_BUF       0x20000u
+#define KAM_DISK_BUF_SECTORS 64u       /* 512-byte sectors */
+#define KAM_KERNEL_MIN     0x100000u   /* kernels stay clear of the loader */
+#define KAM_MAPPED_END     0x40000000u /* stage2.asm identity-maps 0..1GB */
 
 #endif

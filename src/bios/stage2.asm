@@ -1,8 +1,9 @@
 ; KAM BIOS stage2 trampoline. Loaded by the MBR at 0x8000.
 ; 16-bit real mode -> A20 -> E820 map -> protected mode -> paging ->
-; 64-bit long mode -> call kam_bios_main (C payload at 0x8800).
+; 64-bit long mode -> call kam_load_main (C code at 0x8800).
 ; bios_call64 goes the whole way back for one BIOS interrupt.
-; nasm -f bin, padded to exactly 2048 bytes (TIMES).
+; nasm -f bin, padded to exactly 2048 bytes (TIMES). The last 64 are for
+; the name of the KAM.INI volume, see KAM_CONFIG_VOLUME.
 ; Fixed addresses mirror include/kam/bios_addrs.h.
 
 CPU X86-64
@@ -376,7 +377,7 @@ long64:
     mov ss, ax
     jmp [resume]
 
-; kam_bios_main(call, drive), System V: RDI, RSI.
+; kam_load_main(call, drive), System V: RDI, RSI.
 first64:
     mov rsp, STACK64
     mov edi, bios_call64
@@ -454,4 +455,5 @@ msg_a20:    db 'A20 OK', 10, 0
 msg_e820:   db 'E820 done', 10, 0
 msg_long:   db 'Entering long mode', 10, 0
 
-TIMES 2048 - ($ - $$) db 0
+TIMES 2048 - 64 - ($ - $$) db 0
+config_volume: times 64 db 0 ; UUID or label, empty = search

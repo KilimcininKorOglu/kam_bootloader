@@ -1,7 +1,7 @@
 ; KAM MBR boot sector. x86 16-bit real mode, 512 bytes.
-; Prints "KAM", loads stage2 via LBA (int 0x13 AH=0x42) to 0x8000 and
-; jumps to it with the boot drive in DL. Stage2 is 30KB at most: 60 disk
-; sectors, or 15 CD sectors, which is all the room before LBA 16 of a CD.
+; Prints "KAM", loads the first 16KB of stage2 via LBA (int 0x13 AH=0x42) to
+; 0x8000 and jumps to it with the boot drive in DL. The image tools and the
+; installer write where stage2 is to stage2_lba, in sectors of the drive.
 
 BITS 16
 CPU 386
@@ -9,9 +9,9 @@ ORG 0x7C00
 
 %ifdef CDROM
 ; El Torito no-emulation: the drive speaks 2048-byte CD sectors.
-%define S2_COUNT    15
+%define S2_COUNT    8
 %else
-%define S2_COUNT    60
+%define S2_COUNT    32
 %endif
 %define STAGE2_LOAD  0x8000
 %define DAP_ADDR     0x0600
@@ -35,8 +35,10 @@ start:
     mov word [si + 2], S2_COUNT
     mov word [si + 4], STAGE2_LOAD
     mov word [si + 6], 0
-    mov dword [si + 8], 1    ; LBA 1
-    mov dword [si + 12], 0
+    mov eax, [stage2_lba]
+    mov [si + 8], eax
+    mov eax, [stage2_lba + 4]
+    mov [si + 12], eax
     pop dx
     push dx
     mov ah, 0x42
@@ -109,6 +111,11 @@ puthex:
 
 msg:     db 'KAM BIOS MBR', 13, 10, 0
 msg_dap: db 'KAM MBR: DAP ERR', 13, 10, 0
+
+; KAM_MBR_STAGE2_LBA in bios_addrs.h. The disk signature and the partition
+; table follow at 440.
+TIMES 432 - ($ - $$) db 0
+stage2_lba: dq 1
 
 TIMES 510 - ($ - $$) db 0
 DW 0xAA55

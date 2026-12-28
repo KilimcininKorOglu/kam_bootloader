@@ -101,7 +101,8 @@ $(BUILD)/ext_biospwd.img: $(BUILD)/kernel-x64.elf $(BUILD)/testpwd.ini
 	rm -rf $@.tree && mkdir -p $@.tree/KAM
 	cp $(BUILD)/kernel-x64.elf $@.tree/KAM/KERNEL.ELF
 	cp $(BUILD)/testpwd.ini $@.tree/KAM/KAM.INI
-	$(MKE2FS) -q -F -t ext2 -b 1024 -d $@.tree $@ 4M && rm -rf $@.tree
+	$(MKE2FS) -q -F -t ext2 -b 1024 -L $(EXT_LABEL) -d $@.tree $@ 4M
+	rm -rf $@.tree
 
 test-bios-extpwd: $(BIOS_PARTS) $(BUILD)/ext_biospwd.img
 	$(call bios_disk,bios_extpwd,--extra $(BUILD)/kernel-x64.elf:KERNEL.ELF)
@@ -110,4 +111,18 @@ test-bios-extpwd: $(BIOS_PARTS) $(BUILD)/ext_biospwd.img
 	$(call bios_run,bios_extpwd,'access denied',wrong\r)
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_extpwd.log
 
-.PHONY: test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd
+# --- BIOS: the first partition has a \KAM without a password. stage2 names
+# the ext volume, so only the KAM.INI there counts. Without that volume the
+# boot stops.
+test-bios-cfgvol: $(BIOS_PARTS) $(BUILD)/ext_biospwd.img
+	$(call bios_disk,bios_cfgvol,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF,\
+	  --config-volume $(EXT_LABEL))
+	$(call bios_run,bios_cfgvol,'volume with KAM.INI is missing')
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_cfgvol.log
+	python3 tools/addpart.py $(BUILD)/bios_cfgvol.img $(BUILD)/ext_biospwd.img
+	$(call bios_run,bios_cfgvol,'access denied',wrong\r)
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_cfgvol.log
+	$(call bios_run,bios_cfgvol,'KAM-KERNEL-OK',kamboot\r)
+
+.PHONY: test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
+  test-bios-cfgvol

@@ -39,7 +39,8 @@ include/kam/   -> headers (UEFI, BIOS, ELF, ISO, config, crypto)
 src/core/      -> code that UEFI and BIOS share (KAM.INI, menu, partitions,
                   file systems)
 src/uefi/      -> UEFI app, both arches from one C source
-src/bios/      -> MBR (512B) + 16-to-64 stage2 trampoline + C payload
+src/bios/      -> MBR (512B) + 16-to-64 stage2 trampoline + core loader +
+                  main program
 src/kernel/    -> test kernel stub (both arches)
 src/linux/     -> Linux EFI stub test fixture (both arches)
 linker/        -> per-arch linker scripts
@@ -130,6 +131,9 @@ make run-aa64
 | `test-bios-bigmap`                                  | A memory map with too many entries stops the BIOS boot                                                                     |
 | `test-bios-config`, `test-bios-bigfile`             | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS password: right, wrong and broken                                                                                     |
+| `test-bios-gpt`                                     | BIOS boot from a disk with a GUID partition table                                                                          |
+| `test-bios-core`                                    | BIOS main program far above 64KB; a damaged one stops the boot                                                             |
+| `test-bios-cfgvol`                                  | BIOS takes `KAM.INI` from the named volume only                                                                            |
 | `test-noacpi-aa64`                                  | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
 | `test-secboot-x64`, `test-secboot-aa64`             | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                       |
 | `test-fs`                                           | Host test: ext2/3/4 images of `mke2fs` in every flavour, compared file by file, and damaged images under AddressSanitizer  |
@@ -270,10 +274,15 @@ with your own key. You add the key once, on the PC itself.
   El Torito EFI boot images). Pure Python, no mtools.
 - `tools/mkiso.py`: minimal ISO9660 image with El Torito catalog,
   carrying both a BIOS boot path and an EFI boot image.
-- `tools/mkusb.py`: USB stick image: MBR + stage2 in the alignment gap +
-  one FAT volume (`mkesp.py --superfloppy`) in partition 1. BIOS and
+- `tools/mkusb.py`: USB stick image: MBR + stage2 in the gap before the
+  first partition + one FAT volume (`mkesp.py --superfloppy`). BIOS and
   UEFI read the same `KAM.INI` and kernels from it. `make usb-img`
-  builds an example, `build/usb.img`.
+  builds an example, `build/usb.img`. With `--gpt` the disk has a GUID
+  partition table and stage2 is in a BIOS boot partition. With
+  `--config-volume` the BIOS path takes `KAM.INI` from the volume with
+  this UUID or label and from no other.
+- `tools/mkstage2.py`: joins the parts of the BIOS loader and writes the
+  checksum of its main program.
 - `tools/addpart.py`: adds a file system image to an MBR disk image as its
   next partition.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:

@@ -43,7 +43,8 @@ include/kam/   -> başlıklar (UEFI, BIOS, ELF, ISO, yapılandırma, kripto)
 src/core/      -> UEFI ve BIOS'un ortak kodu (KAM.INI, menü, bölümler,
                   dosya sistemleri)
 src/uefi/      -> UEFI uygulaması, iki mimari tek C kaynak
-src/bios/      -> MBR (512B) + 16'dan 64 bite stage2 sıçrama kodu + C yükü
+src/bios/      -> MBR (512B) + 16'dan 64 bite stage2 sıçrama kodu +
+                  yükleyici + ana program
 src/kernel/    -> test çekirdeği (iki mimari)
 src/linux/     -> Linux EFI stub test düzeneği (iki mimari)
 linker/        -> mimari başına bağlayıcı betikleri
@@ -136,6 +137,9 @@ piksellerini doğrular.
 | `test-bios-bigmap`                                  | Çok fazla girdisi olan bellek haritası BIOS açılışını durdurur                                                                                     |
 | `test-bios-config`, `test-bios-bigfile`             | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
+| `test-bios-gpt`                                     | GUID bölüm tablolu diskten BIOS açılışı                                                                                                            |
+| `test-bios-core`                                    | 64KB'tan çok daha büyük BIOS ana programı; bozuk program açılışı durdurur                                                                          |
+| `test-bios-cfgvol`                                  | BIOS, `KAM.INI` dosyasını yalnızca adı verilen birimden alır                                                                                       |
 | `test-noacpi-aa64`                                  | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
 | `test-secboot-x64`, `test-secboot-aa64`             | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                      |
 | `test-fs`                                           | Host testi: `mke2fs` ile üretilen her türden ext2/3/4 imajı dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir            |
@@ -279,10 +283,15 @@ bilgisayara bir kez tanıtırsınız.
   için bölümsüz superfloppy). Salt Python'dur, mtools gerekmez.
 - `tools/mkiso.py`: El Torito kataloğu taşıyan en küçük ISO9660 imajı;
   hem BIOS hem EFI açılış yolunu içerir.
-- `tools/mkusb.py`: USB bellek imajı: MBR + hizalama boşluğunda stage2 +
-  1. bölümde tek bir FAT birimi (`mkesp.py --superfloppy`). BIOS ve UEFI
+- `tools/mkusb.py`: USB bellek imajı: MBR + ilk bölümden önceki boşlukta
+  stage2 + tek bir FAT birimi (`mkesp.py --superfloppy`). BIOS ve UEFI
   aynı `KAM.INI` dosyasını ve çekirdekleri buradan okur. `make usb-img`
-  örnek bir imaj üretir: `build/usb.img`.
+  örnek bir imaj üretir: `build/usb.img`. `--gpt` ile diskte GUID bölüm
+  tablosu olur ve stage2 bir BIOS boot bölümünde durur.
+  `--config-volume` ile BIOS yolu `KAM.INI` dosyasını yalnızca bu UUID'ye
+  veya etikete sahip birimden alır.
+- `tools/mkstage2.py`: BIOS yükleyicisinin parçalarını birleştirir ve ana
+  programın sağlama değerini yazar.
 - `tools/addpart.py`: bir dosya sistemi imajını MBR disk imajına sonraki
   bölüm olarak ekler.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:

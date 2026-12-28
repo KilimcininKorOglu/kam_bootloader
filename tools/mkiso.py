@@ -11,9 +11,9 @@ Layout (2048-byte sectors):
   LBA 23: path table, little-endian
   LBA 24: path table, big-endian
 With --bootable the catalog points at these instead of LBA 21:
-  LBA 1:  BIOS stage2 (in the system area, 15 sectors at most)
   LBA 25: BIOS boot sector
-  LBA 26: FAT volume, the UEFI boot image. The BIOS path reads it too.
+  LBA 26: BIOS stage2, the file KAM.BIN
+  then:   FAT volume, the UEFI boot image. The BIOS path reads it too.
 Usage: mkiso.py --out build/test.iso
 """
 import argparse
@@ -29,9 +29,9 @@ PATH_L_LBA = 23
 PATH_M_LBA = 24
 PLAIN_SECTORS = 25
 MBR_LBA = 25
-EFI_LBA = 26
+STAGE2_LBA = 26
+STAGE2_LBA_AT = 432  # in mbr.asm
 FILE_DATA = b"hello from iso"
-STAGE2_SECTORS = 15  # the CD boot sector loads 15x2048
 NO_DATE = b"0" * 16 + b"\x00"
 
 
@@ -125,7 +125,8 @@ def put(img: bytearray, lba: int, data: bytes) -> None:
     img[lba * SECTOR:lba * SECTOR + len(data)] = data
 
 
-def build(sectors: int, cat: bytes) -> bytearray:
+def build(sectors: int, cat: bytes, more: bytes = b"") -> bytearray:
+    """more: directory records after HELLO.TXT."""
     img = bytearray(sectors * SECTOR)
     put(img, 16, volume_descriptor(sectors))
     put(img, 17, boot_record())
@@ -133,7 +134,7 @@ def build(sectors: int, cat: bytes) -> bytearray:
     put(img, 19, cat)
     put(img, ROOT_LBA, dir_record(ROOT_LBA, SECTOR, 2, b"\x00") +
         dir_record(ROOT_LBA, SECTOR, 2, b"\x01") +
-        dir_record(FILE_LBA, len(FILE_DATA), 0, b"HELLO.TXT;1"))
+        dir_record(FILE_LBA, len(FILE_DATA), 0, b"HELLO.TXT;1") + more)
     put(img, BOOT_LBA, b"KAM-BOOT-IMG")
     put(img, FILE_LBA, FILE_DATA)
     put(img, PATH_L_LBA, path_table("<"))
@@ -146,9 +147,7 @@ def read_file(path: str) -> bytes:
         return f.read()
 
 
-def payload_problem(stage2: bytes, mbr: bytes, efiimg: bytes) -> Optional[str]:
-    if len(stage2) > STAGE2_SECTORS * SECTOR:
-        return "stage2 must fit 15 CD sectors (30KB)"
+def payload_problem(mbr: bytes, efiimg: bytes) -> Optional[str]:
     if len(mbr) != 512:
         return "mbr must be 512 bytes (1 BIOS sector)"
     if len(efiimg) % SECTOR or not 0 < len(efiimg) // SECTOR <= 65535:
@@ -159,14 +158,17 @@ def payload_problem(stage2: bytes, mbr: bytes, efiimg: bytes) -> Optional[str]:
 def build_bootable(a: argparse.Namespace) -> bytearray:
     """Add the BIOS payload at fixed LBAs and the EFI boot image."""
     stage2, mbr, efiimg = [read_file(p) for p in (a.stage2, a.mbr, a.efiimg)]
-    problem = payload_problem(stage2, mbr, efiimg)
+    problem = payload_problem(mbr, efiimg)
     if problem:
         raise ValueError(problem)
     efi_sectors = len(efiimg) // SECTOR
-    img = build(EFI_LBA + efi_sectors, catalog(MBR_LBA, efi_sectors, EFI_LBA))
-    put(img, 1, stage2)
+    efi_lba = STAGE2_LBA + -(-len(stage2) // SECTOR)
+    img = build(efi_lba + efi_sectors, catalog(MBR_LBA, efi_sectors, efi_lba),
+                dir_record(STAGE2_LBA, len(stage2), 0, b"KAM.BIN;1"))
     put(img, MBR_LBA, mbr)
-    put(img, EFI_LBA, efiimg)
+    struct.pack_into("<Q", img, MBR_LBA * SECTOR + STAGE2_LBA_AT, STAGE2_LBA)
+    put(img, STAGE2_LBA, stage2)
+    put(img, efi_lba, efiimg)
     return img
 
 
@@ -176,7 +178,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--bootable", action="store_true",
                     help="El Torito bootable layout (BIOS + UEFI entries)")
     ap.add_argument("--stage2", default=None,
-                    help="BIOS stage2 payload, max 30KB")
+                    help="BIOS stage2 (mkstage2.py)")
     ap.add_argument("--mbr", default=None,
                     help="512B BIOS boot image (El Torito target)")
     ap.add_argument("--efiimg", default=None,

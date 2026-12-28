@@ -7,7 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import List
+import zlib
+from typing import List, Sequence
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECTOR = 512
@@ -139,14 +140,15 @@ class UsbImageTest(unittest.TestCase):
                 f.write(data)
         return path
 
-    def mkusb(self, *esp_args: str) -> 'subprocess.CompletedProcess[str]':
+    def mkusb(self, *esp_args: str, options: Sequence[str] = ()
+              ) -> 'subprocess.CompletedProcess[str]':
         esp = self.path('esp.img')
         r = tool('mkesp.py', '--out', esp, '--sectors', '8192', '--extra',
                  f'{self.src}:A.BIN', *esp_args)
         self.assertEqual(r.returncode, 0, r.stderr)
         mbr = self.path('mbr.bin', b'\x90' * 100 + bytes(410) + b'\x55\xAA')
         return tool('mkusb.py', '--mbr', mbr, '--stage2', self.src,
-                    '--esp', esp, '--out', self.path('usb.img'))
+                    '--esp', esp, '--out', self.path('usb.img'), *options)
 
     def test_partition_holds_the_volume_itself(self) -> None:
         # The partition entry must point at a FAT boot sector, and its
@@ -159,6 +161,38 @@ class UsbImageTest(unittest.TestCase):
         boot = d[start * SECTOR:(start + 1) * SECTOR]
         self.assertEqual(boot[54:59], b'FAT16')
         self.assertEqual(struct.unpack_from('<I', boot, 28)[0], start)
+
+    def test_gpt_tables(self) -> None:
+        # UEFI specification 5.3: both headers and the table carry a CRC-32,
+        # a header counts its own checksum as zero, and each header names
+        # the other. 21686148-... is the type of a BIOS boot partition.
+        r = self.mkusb('--superfloppy', options=['--gpt'])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.path('usb.img'), 'rb') as f:
+            d = f.read()
+        last = len(d) // SECTOR - 1
+        self.assertEqual(d[450], 0xEE)
+        for own, other in ((1, last), (last, 1)):
+            head = d[own * SECTOR:own * SECTOR + 92]
+            crc = struct.unpack_from('<I', head, 16)[0]
+            self.assertEqual(
+                crc, zlib.crc32(head[:16] + bytes(4) + head[20:]))
+            self.assertEqual(struct.unpack_from('<QQ', head, 24),
+                             (own, other))
+            table, n, size, crc = struct.unpack_from('<QIII', head, 72)
+            entries = d[table * SECTOR:table * SECTOR + n * size]
+            self.assertEqual(crc, zlib.crc32(entries))
+            self.assertEqual(entries[:16], b'Hah!IdontNeedEFI')
+            start = struct.unpack_from('<Q', entries, 32)[0]
+            self.assertEqual(struct.unpack_from('<Q', d, 432)[0], start)
+            self.assertEqual(d[start * SECTOR:start * SECTOR + 5000],
+                             b'K' * 5000)
+
+    def test_stage2_must_fit_before_the_partition(self) -> None:
+        self.src = self.path('src.bin', b'K' * (2047 * SECTOR + 1))
+        r = self.mkusb('--superfloppy')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(self.path('usb.img')))
 
     def test_disk_image_is_refused(self) -> None:
         # A disk inside a partition: only some firmware looks two deep.
