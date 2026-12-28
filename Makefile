@@ -65,7 +65,8 @@ check-uefi:
 
 # MSVC-compat check (clang-cl, compile only, objects discarded).
 # stage2_main.c is x86-only by design, hence absent from the aa64 list.
-CLANG_CL ?= /opt/homebrew/opt/llvm/bin/clang-cl
+# clang-cl is clang in cl mode; Debian and Ubuntu install no plain clang-cl.
+CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
 CL_X64 := $(CLANG_CL) /c /Iinclude --target=x86_64-windows
 CL_AA64 := $(CLANG_CL) /c /Iinclude --target=aarch64-windows
 CL_SRCS_X64 := src/uefi/kam.c src/uefi/scan.c src/uefi/iso.c \

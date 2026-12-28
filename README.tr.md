@@ -65,7 +65,7 @@ Linux'ta Makefile varsayılanları (Homebrew yolları) şöyle geçersiz
 kılınır:
 
 ```sh
-make test-all LLVM=/usr/bin CLANG_CL=/usr/bin/clang-cl \
+make test-all LLVM=/usr/bin \
   QEMU_X64_FW=/usr/share/OVMF/OVMF_CODE_4M.fd \
   QEMU_AA64_FW=/usr/share/AAVMF/AAVMF_CODE.fd
 ```

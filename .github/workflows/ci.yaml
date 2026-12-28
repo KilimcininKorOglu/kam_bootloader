@@ -27,5 +27,5 @@ jobs:
         run: |
           X64_FW=$(ls /usr/share/OVMF/OVMF_CODE_4M.fd 2>/dev/null || ls /usr/share/OVMF/OVMF_CODE.fd)
           AA64_FW=$(ls /usr/share/AAVMF/AAVMF_CODE.fd)
-          make test-all LLVM=/usr/bin CLANG_CL=/usr/bin/clang-cl \
+          make test-all LLVM=/usr/bin \
             QEMU_X64_FW="$X64_FW" QEMU_AA64_FW="$AA64_FW"
