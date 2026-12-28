@@ -18,6 +18,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
 - EFI stub içeren Linux çekirdekleri (x86_64 ve AArch64): komut satırı
   `LoadOptions` ile, initrd `LoadFile2` ile verilir (Linux 5.7 veya
   üstü).
+- BIOS'ta 64 bit Linux çekirdekleri, initrd ve komut satırıyla birlikte
+  Linux'un 64 bit açılış protokolüyle başlar.
 - ISO dosyaları (yalnızca UEFI): KAM imajı denetler, RAM'e kopyalar,
   firmware'e CD sürücüsü olarak tanıtır ve içindeki varsayılan
   yükleyiciyi başlatır. Bunun için ISO boyutu kadar boş RAM ve RAM disk
@@ -139,6 +141,8 @@ piksellerini doğrular.
 | `test-bios-config`, `test-bios-bigfile`             | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
 | `test-bios-gpt`                                     | GUID bölüm tablolu diskten BIOS açılışı                                                                                                            |
+| `test-bios-linux`                                   | BIOS'ta Linux: segmentler, açılış parametreleri, komut satırı ve initrd, 4GB'ın altında ve üstünde                                                 |
+| `test-bios-badlinux`                                | BIOS, bir Linux girdisinin neden başlayamadığını bildirir                                                                                          |
 | `test-bios-core`                                    | 64KB'tan çok daha büyük BIOS ana programı; bozuk program açılışı durdurur                                                                          |
 | `test-bios-cfgvol`                                  | BIOS, `KAM.INI` dosyasını yalnızca adı verilen birimden alır                                                                                       |
 | `test-noacpi-aa64`                                  | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
@@ -148,10 +152,11 @@ piksellerini doğrular.
 | `test-bios-ext`, `test-bios-extpwd`                 | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                          |
 | `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
-İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
+Üç hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
 `test-all` içinde değildir:
 
 ```sh
+make test-linux-real-bios KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 ```
@@ -234,8 +239,8 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
 - Çalışamayacak bir parola ayarı (bozuk özet, yanlış yazılmış anahtar)
   açılışı bir mesajla durdurur. Okunamayan veya 32768 bayttan büyük bir
   `KAM.INI` de açılışı durdurur. Dosyayı başka bir sistemden düzeltin.
-- Aynı dosya UEFI ve BIOS'ta aynı parolayla çalışır. BIOS yolu yalnızca
-  `[kernel]` girdilerini başlatır, diğerleri için mesaj gösterir. Yalnızca
+- Aynı dosya UEFI ve BIOS'ta aynı parolayla çalışır. BIOS yolu
+  `[kernel]` ve `[linux]` girdilerini başlatır, diğerleri için mesaj gösterir. Yalnızca
   açılış diskini okur: `KAM.INI`, içinde `KAM` dizini olan ilk bölümden,
   CD'de ise FAT açılış imajından gelir.
 - ESP'ye yazabilen herkes parola satırlarını silebilir.

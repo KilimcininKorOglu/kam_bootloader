@@ -15,6 +15,8 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
 - Third-party `.EFI` binaries via `LoadImage`/`StartImage` chainload.
 - Linux kernels with an EFI stub, on x86_64 and AArch64: command line in
   `LoadOptions`, initrd through `LoadFile2` (Linux 5.7 or newer).
+- 64-bit Linux kernels on BIOS, with initrd and command line, through the
+  64-bit boot protocol of Linux.
 - ISO files (UEFI only): KAM checks the image, copies it into RAM, shows
   it to the firmware as a CD drive and starts its default loader. This
   needs free RAM of the size of the ISO, and firmware with RAM disk
@@ -133,6 +135,8 @@ make run-aa64
 | `test-bios-config`, `test-bios-bigfile`             | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS password: right, wrong and broken                                                                                     |
 | `test-bios-gpt`                                     | BIOS boot from a disk with a GUID partition table                                                                          |
+| `test-bios-linux`                                   | Linux on BIOS: segments, boot parameters, command line and initrd, below and above 4GB                                     |
+| `test-bios-badlinux`                                | BIOS says why a Linux entry cannot start                                                                                   |
 | `test-bios-core`                                    | BIOS main program far above 64KB; a damaged one stops the boot                                                             |
 | `test-bios-cfgvol`                                  | BIOS takes `KAM.INI` from the named volume only                                                                            |
 | `test-noacpi-aa64`                                  | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
@@ -142,10 +146,11 @@ make run-aa64
 | `test-bios-ext`, `test-bios-extpwd`                 | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                 |
 | `complexity`                                        | No function above cyclomatic complexity 10                                                                                 |
 
-Two more targets boot a kernel that you supply. They are not part of
+Three more targets boot a kernel that you supply. They are not part of
 `test-all`:
 
 ```sh
+make test-linux-real-bios KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 ```
@@ -228,8 +233,8 @@ itself is never written anywhere.
   stops the boot with a message. So does a `KAM.INI` that cannot be read
   or is larger than 32768 bytes. Repair the file from another system.
 - The same file works on UEFI and BIOS, with the same password. The BIOS
-  path starts `[kernel]` entries only and says so for the others. It
-  reads the boot drive only: `KAM.INI` comes from the first partition with
+  path starts `[kernel]` and `[linux]` entries and says so for the others.
+  It reads the boot drive only: `KAM.INI` comes from the first partition with
   a `KAM` directory, or from the FAT boot image of a CD.
 - Anyone who can write to the ESP can remove the password lines.
 

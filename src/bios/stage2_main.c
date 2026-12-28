@@ -1,8 +1,8 @@
 /* KAM main program for BIOS. Runs in 64-bit long mode at the top of the
  * free RAM, where load.c puts it. Freestanding.
  *
- * Flow: find the boot volume -> KAM.INI -> menu -> password -> ELF kernel.
- * Only [kernel] entries can start here, the others need UEFI. */
+ * Flow: find the boot volume -> KAM.INI -> menu -> password -> kernel.
+ * [kernel] and [linux] entries can start here, the others need UEFI. */
 
 #include "kam/types.h"
 #include "kam/memmap.h"
@@ -10,6 +10,7 @@
 #include "kam/bios_call.h"
 #include "kam/bios_console.h"
 #include "kam/bios_core.h"
+#include "kam/bios_linux.h"
 #include "kam/config.h"
 #include "kam/elf.h"
 #include "kam/fs.h"
@@ -334,8 +335,8 @@ static void kam_password_gate(void) {
 /* ---------------- kernel ---------------- */
 
 /* Segments must stay clear of the loader below 1MB, of the file they come
- * from and of this program above it, inside the identity-mapped range, and in RAM the BIOS calls
- * free. Nothing else owns memory here, so nobody would report a conflict. */
+ * from and of this program above it, and in RAM the BIOS calls free. Nothing
+ * else owns memory here, so nobody would report a conflict. */
 static int kam_segments_ok(const kam_seg_t *segs, kam_usize n, kam_u64 file) {
     kam_usize i;
     for (i = 0; i < n; i++) {
@@ -369,14 +370,24 @@ static const char *kam_load_file(kam_fs_t *fs, const kam_char16 *path,
     return 0;
 }
 
-/* Only returns when the kernel cannot start, with the reason. */
-static const char *kam_boot_elf(const kam_entry_t *e) {
+static const char *kam_boot_linux(const kam_entry_t *e, kam_fs_t *fs) {
+    kam_linux_boot_t b;
+    b.map = kam_map();
+    b.top = kam_top;
+    b.fs = fs;
+    b.path = e->path;
+    b.initrd = e->initrd;
+    b.cmdline = e->cmdline;
+    kam_puts("KAM: starting Linux.\n");
+    b.row = kam_vga_row;
+    return kam_bios_linux(&b);
+}
+
+static const char *kam_boot_elf(const kam_entry_t *e, kam_fs_t *fs) {
     kam_seg_t segs[KAM_ELF_MAXSEG];
     kam_usize nseg = 0, size = 0;
     kam_u64 file = 0, entry;
-    kam_fs_t *fs = kam_entry_volume(e);
-    const char *why = fs ? kam_load_file(fs, e->path, &file, &size)
-                         : "KAM: no such volume on the boot drive";
+    const char *why = kam_load_file(fs, e->path, &file, &size);
     if (why)
         return why;
     entry = kam_elf_prepare((const kam_u8 *)file, size, segs, &nseg);
@@ -389,6 +400,18 @@ static const char *kam_boot_elf(const kam_entry_t *e) {
     ((kam_kernel_fn)entry)(kam_map());
     kam_halt("KAM: kernel returned, halting.\n");
     return "";
+}
+
+/* Only returns when the entry cannot start, with the reason. */
+static const char *kam_boot(const kam_entry_t *e) {
+    kam_fs_t *fs;
+    if (e->kind != KAM_ENTRY_ELF && e->kind != KAM_ENTRY_LINUX)
+        return "KAM: this entry needs UEFI";
+    fs = kam_entry_volume(e);
+    if (!fs)
+        return "KAM: no such volume on the boot drive";
+    return e->kind == KAM_ENTRY_LINUX ? kam_boot_linux(e, fs)
+                                      : kam_boot_elf(e, fs);
 }
 
 /* Tables of pointers hold addresses for a program at 0. */
@@ -425,7 +448,6 @@ kam_bios_main(const kam_handoff_t *hand) {
     for (timeout = kam_cfg.timeout;; timeout = KAM_MENU_FOREVER) {
         const kam_entry_t *e = kam_menu(timeout, notice);
         kam_password_gate();
-        notice = e->kind == KAM_ENTRY_ELF ? kam_boot_elf(e)
-                                          : "KAM: this entry needs UEFI";
+        notice = kam_boot(e);
     }
 }

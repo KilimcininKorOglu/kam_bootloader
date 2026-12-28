@@ -512,6 +512,78 @@ static void test_bzimage(void) {
     CHECK(kam_bz_cmdline_max(head) == 0x1000);
 }
 
+/* A header like the one of a distribution kernel: version 2.15, one setup
+ * sector, 16MB wanted, 2MB alignment, 32MB needed. */
+static void bz_head(kam_u8 *head) {
+    memset(head, 0, KAM_BZ_HEAD);
+    head[0x1F1] = 1;
+    memcpy(head + 0x202, "HdrS\x0F\x02", 6);
+    head[0x211] = 1;
+    memcpy(head + 0x22C, "\xFF\xFF\xFF\x7F", 4);
+    head[0x232] = 0x20;
+    head[0x234] = 1;
+    head[0x236] = 3;
+    head[0x25B] = 1;
+    head[0x263] = 2;
+}
+
+static int bz_refused(const kam_u8 *head, kam_u64 size) {
+    kam_bz_t k;
+    return kam_bz_parse(head, size, &k) != 0;
+}
+
+static void test_bz_parse(void) {
+    kam_u8 head[KAM_BZ_HEAD];
+    kam_bz_t k;
+    bz_head(head);
+    CHECK(kam_bz_parse(head, 5000000, &k) == 0);
+    CHECK(k.setup == 1024 && k.payload == 5000000 - 1024);
+    CHECK(k.prefer == 0x1000000 && k.window == 0x2000000);
+    CHECK(k.align == 0x200000 && k.high);
+    head[0x1F1] = 0; /* 0 means 4 */
+    CHECK(kam_bz_parse(head, 5000000, &k) == 0 && k.setup == 5 * 512);
+    bz_head(head);
+    CHECK(bz_refused(head, 1024 + 0x200)); /* no byte at the entry */
+    CHECK(bz_refused(head, 1024 + 0x2000001)); /* more than init_size */
+    head[0x230] = 1; /* alignment: no power of two */
+    CHECK(bz_refused(head, 5000000));
+    bz_head(head);
+    head[0x236] = 2; /* no 64-bit entry */
+    CHECK(bz_refused(head, 5000000));
+    bz_head(head);
+    head[0x206] = 0x0B; /* 2.11 has no xloadflags */
+    CHECK(bz_refused(head, 5000000));
+    bz_head(head);
+    head[0x202] = 'X';
+    CHECK(bz_refused(head, 5000000));
+}
+
+static void test_bz_place(void) {
+    static kam_memmap_t map;
+    kam_u8 head[KAM_BZ_HEAD];
+    kam_bz_t k;
+    memset(&map, 0, sizeof(map));
+    bz_head(head);
+    CHECK(kam_bz_parse(head, 5000000, &k) == 0);
+    kam_memmap_add(&map, 0x100000, 0x7F00000, KAM_MEM_FREE, 0); /* 128MB */
+    CHECK(kam_bz_place(&map, &k, 0x8000000) == 0x1000000);
+    CHECK(kam_bz_place(&map, &k, 0x2FFFFFF) == 0); /* one byte short */
+    /* A hole at the wanted address: the next multiple of 2MB after it. */
+    map.count = 0;
+    kam_memmap_add(&map, 0x100000, 0x1000000, KAM_MEM_FREE, 0);
+    kam_memmap_add(&map, 0x1300000, 0x6D00000, KAM_MEM_FREE, 0);
+    CHECK(kam_bz_place(&map, &k, 0x8000000) == 0x1400000);
+    k.align = 0; /* a kernel that cannot move */
+    CHECK(kam_bz_place(&map, &k, 0x8000000) == 0);
+    /* Free RAM above 4GB only counts when the kernel says so. */
+    map.count = 0;
+    kam_memmap_add(&map, 0x100000000ull, 0x40000000, KAM_MEM_FREE, 0);
+    k.align = 0x200000;
+    CHECK(kam_bz_place(&map, &k, 0x140000000ull) == 0x100000000ull);
+    k.high = 0;
+    CHECK(kam_bz_place(&map, &k, 0x140000000ull) == 0);
+}
+
 typedef struct iso_mem {
     const kam_u8 *img;
     kam_usize size;
@@ -1137,6 +1209,8 @@ int main(void) {
     test_menu_scroll();
     test_menu_text();
     test_bzimage();
+    test_bz_parse();
+    test_bz_place();
     test_iso();
     if (fails == 0)
         printf("unittest: all passed\n");

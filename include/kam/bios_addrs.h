@@ -9,7 +9,8 @@
  *   0x07C00  mbr.asm, with the place of stage2 on the drive
  *   0x08000  stage2.asm (2KB), then the core loader at 0x8800, up to 0xC000
  *   0x20000  disk buffer for int 13h
- *   0x28000  variables of the core loader (linker/bios_load.ld)
+ *   0x28000  variables of the core loader (linker/bios_load.ld), later the
+ *            boot parameters and the command line of a Linux kernel
  *   0x30000  page tables, 66 pages
  *   0x90000  64-bit stack top
  *
@@ -23,7 +24,9 @@
 #define KAM_STAGE2_SECTORS 32u         /* the main program follows */
 #define KAM_DISK_BUF       0x20000u
 #define KAM_DISK_BUF_SECTORS 64u       /* 512-byte sectors */
-#define KAM_KERNEL_MIN     0x100000u   /* kernels stay clear of the loader */
+#define KAM_LINUX_PARAMS   0x28000u    /* 4KB */
+#define KAM_LINUX_CMDLINE  0x29000u    /* 4KB, KAM_CMDLINE_CHARS */
+#define KAM_KERNEL_MIN     0x100000u  /* kernels stay clear of the loader */
 #define KAM_MAPPED_END     0x1000000000ull /* stage2.asm maps 0..64GB */
 
 #endif

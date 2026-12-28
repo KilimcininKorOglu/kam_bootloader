@@ -25,7 +25,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-bios-highram test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-bios-gpt test-bios-core test-bios-highram test-bios-linux test-bios-badlinux test-linux-real-bios test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -43,6 +43,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-bios-cfgvol test-bios-gpt test-bios-core test-bios-highram \
+  test-bios-linux test-bios-badlinux \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -606,6 +607,14 @@ test-linux-real-x64: uefi-x64
 	  qemu-system-x86_64 -m 1024 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_real_x64.img -nographic -net none
 
+test-linux-real-bios: $(BUILD)/mbr.bin $(BUILD)/stage2.bin
+	$(call real_esp,console=ttyS0,bios,--superfloppy)
+	python3 tools/mkusb.py --mbr $(BUILD)/mbr.bin --stage2 $(BUILD)/stage2.bin \
+	  --esp $(BUILD)/esp_real_bios.img --out $(BUILD)/usb_real_bios.img
+	python3 tools/drive_boot.py $(BUILD)/test_linux_real_bios.log 120 'Run /init as init process' '' 100 -- \
+	  qemu-system-x86_64 -m 1024 \
+	  -drive format=raw,file=$(BUILD)/usb_real_bios.img -nographic -net none
+
 test-linux-real-aa64: uefi-aa64
 	$(call real_esp,console=ttyAMA0,aa64,--aa64 $(BUILD)/BOOTAA64.EFI)
 	python3 tools/drive_boot.py $(BUILD)/test_linux_real_aa64.log 120 'Run /init as init process' '' 100 -- \
@@ -704,7 +713,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
-BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk config \
+BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
                entries menu sha256 fs blk part ext fat)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
@@ -813,6 +822,62 @@ test-bios-bigfile: $(BIOS_PARTS) $(BUILD)/kernel-big.elf $(BUILD)/testcfg-big.in
 	  --extra $(BUILD)/kernel-big.elf:KAM/a-kernel-with-a-really-long-file-name-6.18.2.elf \
 	  --extra $(BUILD)/testcfg-big.ini:KAM/KAM.INI)
 	$(call bios_run,bios_big,'KAM-KERNEL-OK')
+
+# --- Linux on BIOS: a fixture with the header of a real kernel checks what
+# the loader passes. The second one wants an address without enough free
+# RAM: with 4GB installed the next free place is above 4GB.
+$(BUILD)/bzimage_main.o: src/linux/bzimage_main.c $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_X64_LNX) $(KCFLAGS) -fpie $< -o $@
+
+$(BUILD)/bzpayload.elf: $(BUILD)/bzimage_main.o linker/bzimage.ld
+	$(LD_LLD) -T linker/bzimage.ld -o $@ $<
+
+$(BUILD)/bzimage.bin: src/linux/bzimage.asm $(BUILD)/bzpayload.flat
+	nasm -f bin -DPAYLOAD='"$(BUILD)/bzpayload.flat"' $< -o $@
+
+$(BUILD)/bzimage_high.bin: src/linux/bzimage.asm $(BUILD)/bzpayload.flat
+	nasm -f bin -DPAYLOAD='"$(BUILD)/bzpayload.flat"' -DPREFER=0xBF000000 $< -o $@
+
+# $(call bios_linux,NAME,KERNEL,KAM.INI)
+bios_linux = $(call bios_disk,$(1),--extra $(BUILD)/$(2):KAM/VMLINUZ \
+	  --extra $(BUILD)/test_initrd.img:KAM/INITRD.IMG \
+	  --extra $(BUILD)/$(3):KAM/KAM.INI)
+
+test-bios-linux: $(BIOS_PARTS) $(BUILD)/bzimage.bin $(BUILD)/bzimage_high.bin \
+  $(BUILD)/test_initrd.img $(BUILD)/testcfg-linux.ini
+	$(call bios_linux,bios_linux,bzimage.bin,testcfg-linux.ini)
+	$(call bios_run,bios_linux,'KAM-LINUX-OK')
+	grep -a -q "KAM-LINUX at MB 16" $(BUILD)/test_bios_linux.log
+	$(call bios_linux,bios_linuxhigh,bzimage_high.bin,testcfg-linux.ini)
+	python3 tools/drive_boot.py $(BUILD)/test_bios_linuxhigh.log 25 \
+	  'KAM-LINUX-OK' '' 20 -- qemu-system-x86_64 -m 4096 \
+	  -drive format=raw,file=$(BUILD)/bios_linuxhigh.img -nographic -net none
+	grep -a -q "KAM-LINUX at MB 4096" $(BUILD)/test_bios_linuxhigh.log
+
+# Files that cannot start lead back to the menu with the reason, and a good
+# entry still starts after that. Its command line has the 2047 characters
+# that the kernel takes, the one of entry 3 has one more.
+$(BUILD)/testcfg-badlinux.ini:
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 30' \
+	  '[linux]' 'label No kernel' 'path \KAM\INITRD.IMG' \
+	  '[linux]' 'label No initrd' 'path \KAM\VMLINUZ' 'initrd \KAM\NO.IMG' \
+	  '[linux]' 'label Too long' 'path \KAM\VMLINUZ' \
+	  "cmdline $$(printf 'x%.0s' $$(seq 1 2048))" \
+	  '[linux]' 'label Longest' 'path \KAM\VMLINUZ' 'initrd \KAM\INITRD.IMG' \
+	  "cmdline kam-test console=ttyS0 $$(printf 'x%.0s' $$(seq 1 2015)) kam-last" \
+	  > $@
+
+test-bios-badlinux: $(BIOS_PARTS) $(BUILD)/bzimage.bin \
+  $(BUILD)/test_initrd.img $(BUILD)/testcfg-badlinux.ini
+	$(call bios_linux,bios_badlinux,bzimage.bin,testcfg-badlinux.ini)
+	python3 tools/expect_boot.py $(BUILD)/test_bios_badlinux.log 40 \
+	  'Longest' '1' 'not a Linux kernel' '2' 'initrd file missing' '3' \
+	  'command line is too long' '4' 'KAM-LINUX-OK' -- \
+	  qemu-system-x86_64 -drive format=raw,file=$(BUILD)/bios_badlinux.img \
+	  -nographic -net none
+	grep -a -q "command line characters: 2047" $(BUILD)/test_bios_badlinux.log
 
 test-bios-pwd: $(BIOS_PARTS) $(BUILD)/testpwd.ini
 	$(call bios_disk,bios_pwd,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
