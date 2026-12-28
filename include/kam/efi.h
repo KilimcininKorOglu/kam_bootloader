@@ -51,8 +51,6 @@ typedef struct kam_simple_text_out {
 /* Forward: full definition follows below (needed by kam_system_table_t). */
 typedef struct kam_boot_services kam_boot_services_t;
 
-#define KAM_EFI_NOT_READY ((kam_status_t)6)
-
 typedef struct kam_key {
     kam_u16 scan;
     kam_char16 unicode;
