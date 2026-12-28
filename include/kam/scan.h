@@ -22,6 +22,17 @@
 /* Add the Linux entries of one volume. */
 void kam_bls_volume(kam_file_proto_t *root, kam_bls_src_t *src);
 
+typedef enum kam_uki_kind {
+    KAM_UKI_NONE, /* another kind of program, or unreadable */
+    KAM_UKI_OK,
+    KAM_UKI_LONG /* its command line does not fit */
+} kam_uki_kind_t;
+
+/* Is the file a kernel with its command line inside, wherever it lies? Then
+ * line gets that command line. cap: bytes with the terminator. */
+kam_uki_kind_t kam_uki_cmdline(kam_file_proto_t *root, const kam_char16 *path,
+                               char *line, kam_usize cap);
+
 /* Open the volume behind a device handle. */
 kam_status_t kam_fs_open_volume(kam_boot_services_t *bs, kam_handle_t dev,
                                 kam_file_proto_t **root_out);

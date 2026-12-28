@@ -11,10 +11,11 @@
 
 static kam_u32 kam_ticks;
 
-/* EFI_SIMPLE_TEXT_INPUT scan codes 1..10. Left and right do nothing. */
+/* EFI_SIMPLE_TEXT_INPUT scan codes 1..10. */
 static const kam_u16 kam_scan_keys[] = {
-    0,           KAM_KEY_UP,   KAM_KEY_DOWN, 0, 0, KAM_KEY_HOME,
-    KAM_KEY_END, 0,            0,            KAM_KEY_PGUP, KAM_KEY_PGDN};
+    0,           KAM_KEY_UP,   KAM_KEY_DOWN, KAM_KEY_RIGHT,
+    KAM_KEY_LEFT, KAM_KEY_HOME, KAM_KEY_END, 0,
+    KAM_KEY_DELETE, KAM_KEY_PGUP, KAM_KEY_PGDN};
 
 #define KAM_SCAN_KEYS (sizeof(kam_scan_keys) / sizeof(kam_scan_keys[0]))
 #define KAM_SCAN_ESC 0x17u
@@ -49,6 +50,14 @@ static void kam_screen_print(void *ctx, kam_u32 row, const kam_char16 *line,
     out->set_cursor(out, 0, row);
     out->set_attribute(out, selected ? KAM_ATTR_SELECTED : KAM_ATTR_TEXT);
     out->output_string(out, full);
+}
+
+static void kam_screen_cursor(void *ctx, kam_u32 row, kam_u32 col, int on) {
+    kam_simple_text_out_t *out = kam_out(ctx);
+    if (on)
+        out->set_cursor(out, col, row);
+    if (out->enable_cursor)
+        out->enable_cursor(out, (kam_u8)on);
 }
 
 static kam_u32 kam_screen_key(void *ctx) {
@@ -91,6 +100,7 @@ int kam_screen_open(kam_system_table_t *st, kam_screen_t *scr) {
     scr->print = kam_screen_print;
     scr->key = kam_screen_key;
     scr->tick = kam_screen_tick;
+    scr->cursor = kam_screen_cursor;
     return 1;
 }
 

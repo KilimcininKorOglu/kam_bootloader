@@ -89,30 +89,70 @@ static kam_usize kam_uki_section(const kam_pe_t *pe, const char *name,
     return pe->read(pe->ctx, at, buf, n) ? 0 : n;
 }
 
+/* 1 = f holds a kernel. Without one it is an addon or an ordinary program. */
+static int kam_uki_open(kam_file_proto_t *f, kam_pe_t *pe) {
+    kam_file_info_t *info = (kam_file_info_t *)kam_bls_info;
+    kam_usize size = sizeof(kam_bls_info);
+    kam_u64 at, n;
+    pe->read = kam_uki_read;
+    pe->ctx = f;
+    if (KAM_EFI_ERROR(f->getinfo(f, &KAM_GUID_FILE_INFO, &size, info)))
+        return 0;
+    pe->size = info->filesize;
+    return kam_pe_open(pe) && kam_pe_section(pe, ".linux", &at, &n);
+}
+
 static void kam_uki_file(kam_file_proto_t *root, const char *base,
                          const char *name, const kam_bls_src_t *src) {
     static kam_u8 uname[256];
-    kam_file_info_t *info = (kam_file_info_t *)kam_bls_info;
-    kam_usize size = sizeof(kam_bls_info), osrel_n, uname_n;
+    kam_usize osrel_n, uname_n;
     kam_file_proto_t *f = kam_bls_open(root, base, KAM_UKI_DIR "/", name);
-    kam_u64 at, n;
     kam_pe_t pe;
     if (!f)
         return;
-    pe.read = kam_uki_read;
-    pe.ctx = f;
-    /* Without a kernel inside it is an addon or an ordinary program. */
-    if (!KAM_EFI_ERROR(f->getinfo(f, &KAM_GUID_FILE_INFO, &size, info))) {
-        pe.size = info->filesize;
-        if (kam_pe_open(&pe) && kam_pe_section(&pe, ".linux", &at, &n)) {
-            osrel_n = kam_uki_section(&pe, ".osrel", kam_bls_buf,
-                                      KAM_OSREL_BYTES);
-            uname_n = kam_uki_section(&pe, ".uname", uname, sizeof(uname));
-            kam_uki_add(src, name, kam_bls_path, kam_bls_buf, osrel_n, uname,
-                        uname_n);
-        }
+    if (kam_uki_open(f, &pe)) {
+        osrel_n =
+            kam_uki_section(&pe, ".osrel", kam_bls_buf, KAM_OSREL_BYTES);
+        uname_n = kam_uki_section(&pe, ".uname", uname, sizeof(uname));
+        kam_uki_add(src, name, kam_bls_path, kam_bls_buf, osrel_n, uname,
+                    uname_n);
     }
     f->close(f);
+}
+
+/* End the text at its first NUL. Line breaks become spaces, those at the
+ * end go away. */
+static void kam_uki_clean(char *line, kam_usize n) {
+    kam_usize i;
+    for (i = 0; i < n && line[i]; i++) {
+        if ((kam_u8)line[i] < ' ')
+            line[i] = ' ';
+    }
+    while (i > 0 && line[i - 1] == ' ')
+        i--;
+    line[i] = 0;
+}
+
+kam_uki_kind_t kam_uki_cmdline(kam_file_proto_t *root, const kam_char16 *path,
+                               char *line, kam_usize cap) {
+    kam_uki_kind_t kind = KAM_UKI_NONE;
+    kam_file_proto_t *f = 0;
+    kam_pe_t pe;
+    kam_u64 at, n = 0;
+    if (KAM_EFI_ERROR(root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0)))
+        return KAM_UKI_NONE;
+    if (kam_uki_open(f, &pe)) {
+        kind = KAM_UKI_OK;
+        if (!kam_pe_section(&pe, ".cmdline", &at, &n))
+            n = 0;
+        if (n >= cap)
+            kind = KAM_UKI_LONG;
+        else
+            kam_uki_clean(line, kam_uki_section(&pe, ".cmdline",
+                                                (kam_u8 *)line, cap - 1));
+    }
+    f->close(f);
+    return kind;
 }
 
 typedef void (*kam_bls_fn)(kam_file_proto_t *root, const char *base,

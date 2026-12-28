@@ -38,18 +38,19 @@ static int kam_can_show(kam_u32 c) {
     return c < 0xD800 || (c >= 0xE000 && c <= 0xFFFF);
 }
 
-/* Append UTF-8. What the console cannot show becomes '?': a label must not
- * move the cursor. */
+kam_u32 kam_show_next(const char **s) {
+    kam_u8 first = (kam_u8)*(*s)++;
+    kam_u32 left = kam_utf8_more(first);
+    kam_u32 c = left ? first & (0x3Fu >> left) : first;
+    for (; left > 0 && ((kam_u8)**s & 0xC0) == 0x80; left--)
+        c = (c << 6) | ((kam_u8)*(*s)++ & 0x3Fu);
+    return left == 0 && kam_can_show(c) ? c : '?';
+}
+
+/* Append UTF-8. */
 static void kam_line_text(kam_line_t *l, const char *s) {
-    while (*s) {
-        kam_u8 first = (kam_u8)*s++;
-        kam_u32 more = kam_utf8_more(first);
-        kam_u32 c = more ? first & (0x3Fu >> more) : first;
-        kam_u32 left = more;
-        for (; left > 0 && ((kam_u8)*s & 0xC0) == 0x80; left--)
-            c = (c << 6) | ((kam_u8)*s++ & 0x3Fu);
-        kam_line_char(l, left == 0 && kam_can_show(c) ? c : '?');
-    }
+    while (*s)
+        kam_line_char(l, kam_show_next(&s));
 }
 
 static void kam_line_num(kam_line_t *l, kam_usize v) {
@@ -217,7 +218,7 @@ void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line) {
     kam_line_text(&l, kam_kind_name(e->kind));
 }
 
-static void kam_print(const kam_screen_t *scr, kam_u32 row, const char *s) {
+void kam_print(const kam_screen_t *scr, kam_u32 row, const char *s) {
     kam_char16 line[KAM_LINE_MAX + 1];
     kam_line_t l = {line, 0};
     line[0] = 0;
@@ -260,7 +261,7 @@ static void kam_draw_frame(const kam_screen_t *scr, const char *notice) {
     scr->clear(scr->ctx);
     kam_print(scr, 0, "KAM");
     kam_print(scr, scr->rows - 2,
-              "Up/Down and Enter, or the key of an entry. Esc: back.");
+              "Up/Down and Enter, or the key of an entry. e: edit. Esc: back.");
     if (notice[0])
         kam_print(scr, 1, notice);
 }
@@ -282,13 +283,30 @@ static void kam_redraw(const kam_screen_t *scr, const kam_menu_t *m,
     scr->print(scr->ctx, (kam_u32)(KAM_MENU_TOP + m->sel - m->top), line, 1);
 }
 
+/* "e" on an entry that takes a command line. */
+static int kam_menu_edits(const kam_menu_t *m, kam_u32 key) {
+    kam_entry_kind_t kind;
+    if ((key != 'e' && key != 'E') || m->count == 0)
+        return 0;
+    kind = m->list->entries[m->items[m->sel]].kind;
+    return kind == KAM_ENTRY_LINUX || kind == KAM_ENTRY_EFI;
+}
+
+/* One key. Returns the entry to start or to edit, or KAM_MENU_STAY. */
+static kam_usize kam_menu_key(kam_menu_t *m, kam_u32 key, int *edit) {
+    if (key == 0)
+        return KAM_MENU_STAY;
+    *edit = kam_menu_edits(m, key);
+    return *edit ? m->items[m->sel] : kam_menu_input(m, key);
+}
+
 static kam_usize kam_menu_loop(const kam_screen_t *scr, kam_menu_t *m,
-                               kam_usize timeout, kam_usize def) {
+                               kam_usize timeout, kam_usize def, int *edit) {
+    *edit = 0;
     while (timeout > 0) {
         kam_u32 open = m->open;
         kam_usize top = m->top, sel = m->sel;
-        kam_u32 key = scr->key(scr->ctx);
-        kam_usize entry = key ? kam_menu_input(m, key) : KAM_MENU_STAY;
+        kam_usize entry = kam_menu_key(m, scr->key(scr->ctx), edit);
         if (entry != KAM_MENU_STAY)
             return entry;
         kam_redraw(scr, m, open, top, sel);
@@ -305,7 +323,8 @@ static kam_usize kam_menu_loop(const kam_screen_t *scr, kam_menu_t *m,
 }
 
 kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
-                       kam_usize timeout, kam_usize def, const char *notice) {
+                       kam_usize timeout, kam_usize def, const char *notice,
+                       int *edit) {
     static kam_menu_t m;
     kam_menu_init(&m, list, scr->rows - KAM_MENU_TOP - KAM_MENU_BOTTOM);
     if (def >= m.count)
@@ -315,5 +334,5 @@ kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
     kam_draw_frame(scr, notice);
     kam_draw_items(scr, &m);
     kam_draw_status(scr, def, timeout);
-    return kam_menu_loop(scr, &m, timeout, def);
+    return kam_menu_loop(scr, &m, timeout, def, edit);
 }

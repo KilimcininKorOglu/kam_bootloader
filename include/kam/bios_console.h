@@ -104,6 +104,23 @@ static inline void kam_cons_clear(void) {
     kam_vga_clear();
 }
 
+/* Move the cursor of both screens. Row KAM_VGA_ROWS hides that of the VGA
+ * text page. */
+static inline void kam_cons_cursor(kam_u32 row, kam_u32 col) {
+    kam_u32 cell = row * KAM_VGA_COLS + col;
+    kam_cpu_outb(0x3D4, 0x0E);
+    kam_cpu_outb(0x3D5, (kam_u8)(cell >> 8));
+    kam_cpu_outb(0x3D4, 0x0F);
+    kam_cpu_outb(0x3D5, (kam_u8)cell);
+    kam_serial_puts("\x1b[");
+    kam_serial_putc((char)('0' + (row + 1) / 10));
+    kam_serial_putc((char)('0' + (row + 1) % 10));
+    kam_serial_putc(';');
+    kam_serial_putc((char)('0' + (col + 1) / 10));
+    kam_serial_putc((char)('0' + (col + 1) % 10));
+    kam_serial_putc('H');
+}
+
 /* Replace a whole row, in reverse colors when selected. The text page has
  * no Unicode: other characters become '?'. */
 static inline void kam_cons_row(kam_u32 row, const kam_u16 *line,

@@ -17,6 +17,9 @@
 #define KAM_KEY_PGDN 0x104u
 #define KAM_KEY_HOME 0x105u
 #define KAM_KEY_END 0x106u
+#define KAM_KEY_LEFT 0x107u
+#define KAM_KEY_RIGHT 0x108u
+#define KAM_KEY_DELETE 0x109u
 
 #define KAM_MENU_FOREVER ~(kam_usize)0 /* no countdown */
 #define KAM_MENU_STAY ~(kam_usize)0    /* nothing chosen yet */
@@ -33,7 +36,16 @@ typedef struct kam_screen {
     kam_u32 (*key)(void *ctx);
     /* Wait a moment. 1 = another second is over. */
     int (*tick)(void *ctx);
+    /* Show the cursor there, or hide it. */
+    void (*cursor)(void *ctx, kam_u32 row, kam_u32 col, int on);
 } kam_screen_t;
+
+/* Take one UTF-8 character from *s, which is not at its end. What the
+ * console cannot show becomes '?': text must not move the cursor. */
+kam_u32 kam_show_next(const char **s);
+
+/* Print the text as a whole row. */
+void kam_print(const kam_screen_t *scr, kam_u32 row, const char *s);
 
 typedef struct kam_menu {
     const kam_list_t *list;
@@ -74,8 +86,10 @@ kam_usize kam_menu_default(const kam_list_t *list, kam_usize def);
 void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line);
 
 /* Show the menu until the user or the countdown decides. list has at least
- * one entry that is not a submenu. notice: one more line, may be "". */
+ * one entry that is not a submenu. notice: one more line, may be "".
+ * *edit = 1: the user wants to change the command line first. */
 kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
-                       kam_usize timeout, kam_usize def, const char *notice);
+                       kam_usize timeout, kam_usize def, const char *notice,
+                       int *edit);
 
 #endif

@@ -148,6 +148,8 @@ make run-aa64
 | `test-ext-x64`, `test-ext-aa64`                     | Linux from an ext4 partition by UUID and label, through symbolic links                                                     |
 | `test-bios-ext`, `test-bios-extpwd`                 | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                 |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | A new kernel becomes the default without a change to KAM, several initrd files, unified kernel image, entry on a USB stick |
+| `test-edit-x64`, `test-edit-aa64`, `test-bios-edit` | Change a command line in the menu for one start, also that of a unified kernel image                                       |
+| `test-editpwd-x64`, `test-editpwd-aa64`             | The password comes before the editor and counts for one start                                                              |
 | `complexity`                                        | No function above cyclomatic complexity 10                                                                                 |
 
 Three more targets boot a kernel that you supply. They are not part of
@@ -205,6 +207,12 @@ path \KAM\VMLINUZ.OLD
 - In the menu, use the arrow keys, Page Up/Down, Home, End and Enter.
   Esc goes back from a submenu. The key in front of an entry starts it at
   once. The countdown stops when you move the selection.
+- `e` opens the command line of the selected Linux or `.efi` entry, for
+  example to add `nomodeset`. Enter starts the entry with the changed line,
+  Esc goes back. The change counts for this start only. With a password
+  set, KAM asks for it before it shows the line.
+- The command line inside a unified kernel image can be changed too, but
+  not with Secure Boot on: the kernel ignores the change then.
 - An entry with a `volume` line takes its files from that partition. Name
   it by the UUID that `lsblk -f` shows, or by its label:
 

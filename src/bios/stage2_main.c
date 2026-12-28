@@ -13,6 +13,7 @@
 #include "kam/bios_bls.h"
 #include "kam/bios_linux.h"
 #include "kam/config.h"
+#include "kam/edit.h"
 #include "kam/elf.h"
 #include "kam/fs.h"
 #include "kam/menu.h"
@@ -247,8 +248,10 @@ static void kam_add_default(void) {
 
 /* BIOS scan codes of the cursor keys, from 0x47. */
 static const kam_u16 kam_scan_keys[] = {
-    KAM_KEY_HOME, KAM_KEY_UP,   KAM_KEY_PGUP, 0, 0, 0,
-    0,            0,            KAM_KEY_END,  KAM_KEY_DOWN, KAM_KEY_PGDN};
+    KAM_KEY_HOME, KAM_KEY_UP,    KAM_KEY_PGUP, 0,
+    KAM_KEY_LEFT, 0,             KAM_KEY_RIGHT, 0,
+    KAM_KEY_END,  KAM_KEY_DOWN,  KAM_KEY_PGDN, 0,
+    KAM_KEY_DELETE};
 
 #define KAM_SCAN_FIRST 0x47u
 #define KAM_SCAN_KEYS (sizeof(kam_scan_keys) / sizeof(kam_scan_keys[0]))
@@ -315,19 +318,45 @@ static int kam_scr_tick(void *ctx) {
     return over;
 }
 
-static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice) {
-    static const kam_screen_t scr = {0,           KAM_VGA_COLS,  KAM_VGA_ROWS,
-                                     kam_scr_clear, kam_scr_print, kam_scr_key,
-                                     kam_scr_tick};
+static void kam_scr_cursor(void *ctx, kam_u32 row, kam_u32 col, int on) {
+    (void)ctx;
+    kam_cons_cursor(on ? row : KAM_VGA_ROWS, col);
+}
+
+static const kam_screen_t kam_scr = {
+    0,           KAM_VGA_COLS, KAM_VGA_ROWS, kam_scr_clear,
+    kam_scr_print, kam_scr_key, kam_scr_tick, kam_scr_cursor};
+
+static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice,
+                                   int *edit) {
     kam_usize sel;
+    *edit = 0;
     if (timeout == 0) {
         sel = kam_menu_default(&kam_cfg.list, kam_cfg.def);
     } else {
         kam_last_second = kam_seconds();
-        sel = kam_menu_run(&scr, &kam_cfg.list, timeout, kam_cfg.def, notice);
+        sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout, kam_cfg.def,
+                           notice, edit);
         kam_cons_clear();
     }
     return &kam_cfg.list.entries[sel];
+}
+
+/* Change the command line of e, a copy of the entry in the menu. Returns 0
+ * when it can start now, or the notice for the menu. */
+static const char *kam_edit_entry(kam_entry_t *e) {
+    static char line[KAM_CMDLINE_CHARS];
+    kam_usize i;
+    int start;
+    if (e->kind != KAM_ENTRY_LINUX)
+        return "KAM: this entry needs UEFI";
+    for (i = 0; e->cmdline[i]; i++)
+        line[i] = e->cmdline[i];
+    line[i] = 0;
+    e->cmdline = line;
+    start = kam_edit_run(&kam_scr, e->label, line, sizeof(line));
+    kam_cons_clear();
+    return start ? 0 : "";
 }
 
 /* ---------------- password ---------------- */
@@ -476,8 +505,11 @@ kam_bios_main(const kam_handoff_t *hand) {
         kam_halt("KAM: nothing bootable found, halting\n");
     /* An entry that cannot start leads back to the menu. */
     for (timeout = kam_cfg.timeout;; timeout = KAM_MENU_FOREVER) {
-        const kam_entry_t *e = kam_menu(timeout, notice);
-        kam_password_gate();
-        notice = kam_boot(e);
+        int edit;
+        kam_entry_t e = *kam_menu(timeout, notice, &edit);
+        kam_password_gate(); /* counts for one start, also an edited one */
+        notice = edit ? kam_edit_entry(&e) : 0;
+        if (!notice)
+            notice = kam_boot(&e);
     }
 }

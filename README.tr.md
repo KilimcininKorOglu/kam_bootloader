@@ -155,6 +155,8 @@ piksellerini doğrular.
 | `test-ext-x64`, `test-ext-aa64`                     | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                             |
 | `test-bios-ext`, `test-bios-extpwd`                 | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                          |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                         |
+| `test-edit-x64`, `test-edit-aa64`, `test-bios-edit` | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                  |
+| `test-editpwd-x64`, `test-editpwd-aa64`             | Parola düzenleyiciden önce sorulur ve tek açılış için geçerlidir                                                                                   |
 | `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 Üç hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
@@ -213,6 +215,13 @@ path \KAM\VMLINUZ.OLD
 - Menüde ok tuşlarını, Page Up/Down, Home, End ve Enter tuşlarını
   kullanın. Esc alt menüden geri döner. Girdinin önündeki tuş o girdiyi
   hemen başlatır. Seçimi hareket ettirince geri sayım durur.
+- `e` tuşu, seçili Linux veya `.efi` girdisinin komut satırını açar.
+  Örneğin buraya `nomodeset` ekleyebilirsiniz. Enter girdiyi değişen
+  satırla başlatır, Esc geri döner. Değişiklik yalnızca bu açılış için
+  geçerlidir. Parola ayarlıysa KAM satırı göstermeden önce parolayı sorar.
+- Tek dosyalık çekirdeğin (UKI) içindeki komut satırı da değiştirilebilir.
+  Ancak Secure Boot açıkken değiştirilemez, çünkü çekirdek değişikliği yok
+  sayar.
 - `volume` satırı olan girdi, dosyalarını o bölümden alır. Bölümü
   `lsblk -f` komutunun gösterdiği UUID ile veya etiketiyle belirtin:
 

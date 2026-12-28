@@ -12,6 +12,7 @@
 #include "kam/config.h"
 #include "kam/console.h"
 #include "kam/devpath.h"
+#include "kam/edit.h"
 #include "kam/fs.h"
 #include "kam/part.h"
 #include "kam/bzimage.h"
@@ -370,6 +371,7 @@ typedef struct fake_screen {
     int selected; /* row with the selection bar */
     const kam_u32 *keys;
     int seconds; /* ticks so far; every tick is a second */
+    int cursor;  /* row * 80 + column, -1 = hidden */
 } fake_screen_t;
 
 static void fake_clear(void *ctx) {
@@ -405,15 +407,24 @@ static int fake_tick(void *ctx) {
 
 static fake_screen_t fake;
 
+static void fake_cursor(void *ctx, kam_u32 row, kam_u32 col, int on) {
+    CHECK(!on || (row < 25 && col < 79));
+    ((fake_screen_t *)ctx)->cursor = on ? (int)(row * 80 + col) : -1;
+}
+
+static const kam_screen_t fake_scr = {&fake,      80,       25,
+                                      fake_clear, fake_print, fake_key,
+                                      fake_tick,  fake_cursor};
+static int menu_edits;
+
 /* Path of the entry that starts after these keys. */
 static char menu_run(const char *ini, const kam_u32 *keys) {
-    kam_screen_t scr = {&fake,    80,       25,       fake_clear,
-                        fake_print, fake_key, fake_tick};
     kam_usize sel;
     kam_config_parse((const kam_u8 *)ini, strlen(ini), &pw_cfg);
     fake.keys = keys;
     fake.seconds = 0;
-    sel = kam_menu_run(&scr, &pw_cfg.list, pw_cfg.timeout, pw_cfg.def, "");
+    sel = kam_menu_run(&fake_scr, &pw_cfg.list, pw_cfg.timeout, pw_cfg.def,
+                       "", &menu_edits);
     CHECK(sel < pw_cfg.list.count);
     return (char)pw_cfg.list.entries[sel].path[1];
 }
@@ -453,6 +464,93 @@ static void test_menu_default(void) {
     CHECK(menu_run("default 9\n[kernel]\npath \\A\n", KEYS(0)) == 'A');
     kam_config_parse((const kam_u8 *)"[menu]\n", 7, &pw_cfg);
     CHECK(kam_menu_default(&pw_cfg.list, 0) == KAM_MENU_STAY);
+}
+
+/* "e" asks for the editor, on entries with a command line alone. */
+static void test_menu_edit(void) {
+    static const char ini[] = "[kernel]\npath \\A\n[linux]\npath \\B\n"
+                              "[chain]\npath \\C\n";
+    CHECK(menu_run(ini, KEYS('e', '2')) == 'B' && !menu_edits);
+    CHECK(menu_run(ini, KEYS(KAM_KEY_DOWN, 'e')) == 'B' && menu_edits);
+    CHECK(menu_run(ini, KEYS(KAM_KEY_UP, 'E')) == 'C' && menu_edits);
+    CHECK(menu_run(ini, KEYS(0)) == 'A' && !menu_edits);
+}
+
+/* ---------------- line editor ---------------- */
+
+static char line_buf[4096];
+
+/* Edit text with these keys. The result is in line_buf. */
+static int edit_run(const char *text, kam_usize cap, const kam_u32 *keys) {
+    memset(line_buf, 'Z', sizeof(line_buf)); /* nothing behind cap changes */
+    strcpy(line_buf, text);
+    fake.keys = keys;
+    return kam_edit_run(&fake_scr, "label", line_buf, cap);
+}
+
+static void test_edit_keys(void) {
+    CHECK(edit_run("ro quiet", 64, KEYS(' ', 'x', '~', KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, "ro quiet x~") == 0);
+    CHECK(fake.cursor == -1);
+    CHECK(edit_run("abc", 64, KEYS(KAM_KEY_LEFT, 'X', KAM_KEY_HOME, 'Y',
+                                   KAM_KEY_RIGHT, KAM_KEY_DELETE,
+                                   KAM_KEY_END, 0x7F, KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, "YaX") == 0);
+    CHECK(edit_run("ab", 64, KEYS(KAM_KEY_BACKSPACE, KAM_KEY_ESC)) == 0);
+    /* Nothing to remove at the ends, no control characters. */
+    CHECK(edit_run("ab", 64, KEYS(KAM_KEY_DELETE, KAM_KEY_RIGHT, KAM_KEY_HOME,
+                                  KAM_KEY_LEFT, KAM_KEY_BACKSPACE, 1, 9, 0xE7,
+                                  KAM_KEY_PGUP, KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, "ab") == 0);
+    CHECK(edit_run("", 64, KEYS(KAM_KEY_UP, KAM_KEY_DOWN, KAM_KEY_ENTER)));
+    CHECK(line_buf[0] == 0);
+}
+
+/* A character of several bytes is one step and goes away as a whole. */
+static void test_edit_utf8(void) {
+    CHECK(edit_run("a\xC3\xBC\xE2\x82\xAC" "b", 64,
+                   KEYS(KAM_KEY_LEFT, KAM_KEY_BACKSPACE, KAM_KEY_LEFT,
+                        KAM_KEY_LEFT, KAM_KEY_DELETE, KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, "\xC3\xBC" "b") == 0);
+    CHECK(edit_run("a\x1b[2J\xFF", 64, KEYS(KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(fake.rows[3], "a?[2J?") == 0);
+}
+
+static void test_edit_full(void) {
+    CHECK(edit_run("abcdefg", 8, KEYS('x', KAM_KEY_HOME, 'y',
+                                      KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, "abcdefg") == 0 && line_buf[8] == 'Z');
+    CHECK(edit_run("abcdefg", 8, KEYS(KAM_KEY_BACKSPACE, 'x', 'y',
+                                      KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, "abcdefx") == 0 && line_buf[8] == 'Z');
+}
+
+/* Rows of 79 characters, 19 of them on the screen. */
+static void test_edit_scroll(void) {
+    static char text[4096];
+    static kam_u32 keys[64];
+    int i;
+    for (i = 0; i < 4095; i++)
+        text[i] = (char)('a' + i / 79 % 26);
+    CHECK(edit_run(text, 4096, KEYS(KAM_KEY_ENTER)) == 1);
+    CHECK(strcmp(line_buf, text) == 0);
+    CHECK(fake.rows[21][0] == 'a' + 51 % 26 && fake.rows[3][0] == 'h');
+    CHECK(edit_run(text, 4096, KEYS(KAM_KEY_HOME, KAM_KEY_ENTER)) == 1);
+    CHECK(fake.rows[3][0] == 'a' && fake.rows[21][0] == 's');
+    for (i = 0; i < 51; i++)
+        keys[i] = KAM_KEY_UP;
+    keys[i++] = KAM_KEY_DELETE; /* in row 0, where the end stands: column 66 */
+    keys[i++] = KAM_KEY_ENTER;
+    keys[i] = 0;
+    CHECK(edit_run(text, 4096, keys) == 1);
+    CHECK(strlen(line_buf) == 4094 && line_buf[77] == 'a' &&
+          line_buf[78] == 'b');
+    CHECK(fake.rows[3][78] == 'b' && fake.rows[4][78] == 'c');
+    /* The row that the text leaves becomes empty. */
+    text[80] = 0;
+    CHECK(edit_run(text, 4096, KEYS(KAM_KEY_BACKSPACE, KAM_KEY_BACKSPACE,
+                                    KAM_KEY_ENTER)) == 1);
+    CHECK(strlen(line_buf) == 78 && fake.rows[4][0] == 0);
 }
 
 /* 60 entries on a screen with room for 19 of them. */
@@ -1206,6 +1304,11 @@ int main(void) {
     test_config_full();
     test_menu_keys();
     test_menu_default();
+    test_menu_edit();
+    test_edit_keys();
+    test_edit_utf8();
+    test_edit_full();
+    test_edit_scroll();
     test_menu_scroll();
     test_menu_text();
     test_bzimage();

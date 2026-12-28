@@ -45,6 +45,8 @@ test-all: test-bios unittest complexity check-msvc \
   test-bios-cfgvol test-bios-gpt test-bios-core test-bios-highram \
   test-bios-linux test-bios-badlinux \
   test-bls-x64 test-bls-aa64 test-bios-bls \
+  test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
+  test-bios-edit \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -114,7 +116,7 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
                 config entries menu sha256 fsdriver fs blk part ext fat \
-                findbls bls version pe
+                findbls bls version pe edit
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -722,7 +724,8 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
-               entries menu sha256 fs blk part ext fat findbls bls version)
+               entries menu sha256 fs blk part ext fat findbls bls version \
+               edit)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
@@ -956,6 +959,7 @@ test-bios-32bit: bios-img
 include secboot.mk
 include fstest.mk
 include blstest.mk
+include edittest.mk
 
 clean:
 	rm -rf $(BUILD)

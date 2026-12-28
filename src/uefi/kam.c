@@ -12,6 +12,7 @@
 #include "kam/scan.h"
 #include "kam/iso.h"
 #include "kam/config.h"
+#include "kam/edit.h"
 #include "kam/gop.h"
 #include "kam/linux.h"
 #include "kam/menu.h"
@@ -80,16 +81,18 @@ static int kam_has_input(const kam_system_table_t *st) {
 }
 
 /* Returns the chosen entry, or the default one when nobody can choose. */
-static kam_usize kam_menu(kam_system_table_t *st) {
+static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
+                          const char *notice, int *edit) {
     kam_usize sel = kam_menu_default(&kam_cfg.list, kam_cfg.def);
     kam_screen_t scr;
-    if (kam_cfg.timeout == 0) {
+    *edit = 0;
+    if (timeout == 0) {
         kam_log("Booting default now.\n");
     } else if (!kam_screen_open(st, &scr)) {
         kam_log("KAM: no console for a menu, booting default.\n");
     } else {
-        sel = kam_menu_run(&scr, &kam_cfg.list, kam_cfg.timeout, kam_cfg.def,
-                           "");
+        sel = kam_menu_run(&scr, &kam_cfg.list, timeout, kam_cfg.def, notice,
+                           edit);
         kam_screen_close(&scr);
     }
     kam_log("KAM: selected ");
@@ -817,6 +820,75 @@ static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
     }
 }
 
+/* ---------------- edit a command line ---------------- */
+
+/* A kernel in one file brings its command line: put that into line. Returns
+ * the reason when it cannot be changed, or 0. */
+static const char *kam_uki_line(kam_ctx_t *c, const kam_entry_t *e,
+                                char *line) {
+    static char own[KAM_CMDLINE_CHARS];
+    kam_file_proto_t *root = 0;
+    kam_uki_kind_t kind;
+    kam_usize i;
+    if (!e->dev || KAM_EFI_ERROR(kam_fs_open_volume(c->bs, e->dev, &root)) ||
+        !root)
+        return "KAM: volume unavailable";
+    kind = kam_uki_cmdline(root, e->path, own, sizeof(own));
+    root->close(root);
+    if (kind == KAM_UKI_NONE)
+        return 0;
+    if (kam_secure_boot(c->st)) /* the kernel would ignore the change */
+        return "KAM: Secure Boot: this command line cannot be changed";
+    if (kind == KAM_UKI_LONG)
+        return "KAM: the command line is too long to edit";
+    if (line[0]) /* the entry replaces it already */
+        return 0;
+    for (i = 0; own[i]; i++)
+        line[i] = own[i];
+    return 0;
+}
+
+/* Change the command line of e, a copy of the entry in the menu. Returns 0
+ * when it can start now, or the notice for the menu. */
+static const char *kam_edit_entry(kam_ctx_t *c, kam_entry_t *e) {
+    static char line[KAM_CMDLINE_CHARS];
+    const char *why = 0;
+    kam_screen_t scr;
+    kam_usize i;
+    int start;
+    for (i = 0; i < sizeof(line); i++)
+        line[i] = 0;
+    for (i = 0; e->cmdline[i]; i++)
+        line[i] = e->cmdline[i];
+    if (e->kind == KAM_ENTRY_EFI)
+        why = kam_uki_line(c, e, line);
+    if (why)
+        return why;
+    if (!kam_screen_open(c->st, &scr))
+        return "";
+    start = kam_edit_run(&scr, e->label, line, sizeof(line));
+    kam_screen_close(&scr);
+    e->cmdline = line;
+    return start ? 0 : "";
+}
+
+/* Let the user choose. The password counts for one start: the way back to
+ * the menu locks it again. */
+static void kam_choose(kam_ctx_t *c, kam_entry_t *e) {
+    kam_usize timeout = kam_cfg.timeout;
+    const char *notice = "";
+    int edit;
+    for (;;) {
+        *e = kam_cfg.list.entries[kam_menu(c->st, timeout, notice, &edit)];
+        kam_password_gate(c->st);
+        if (edit)
+            notice = kam_edit_entry(c, e);
+        if (!edit || !notice)
+            return;
+        timeout = KAM_MENU_FOREVER;
+    }
+}
+
 /* Our own volume and its device handle. */
 static kam_status_t kam_open_self(kam_ctx_t *c) {
     kam_loaded_image_t *li = 0;
@@ -832,7 +904,7 @@ static kam_status_t kam_open_self(kam_ctx_t *c) {
 }
 
 static kam_status_t kam_run(kam_ctx_t *c) {
-    kam_usize sel;
+    kam_entry_t e;
     kam_win_probe(c->root);
     kam_load_config(c);
     kam_fsdrv_install(c->bs);
@@ -841,9 +913,8 @@ static kam_status_t kam_run(kam_ctx_t *c) {
         kam_log("KAM: nothing bootable found\n");
         return KAM_EFI_NOT_FOUND;
     }
-    sel = kam_menu(c->st);
-    kam_password_gate(c->st);
-    return kam_boot_entry(c, &kam_cfg.list.entries[sel]);
+    kam_choose(c, &e);
+    return kam_boot_entry(c, &e);
 }
 
 /* UEFI entry point: the linker script makes this symbol the entry. */
