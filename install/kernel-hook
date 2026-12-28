@@ -1,0 +1,12 @@
+#!/bin/sh
+# Installed as /etc/kernel/postinst.d/zz-kam, /etc/kernel/postrm.d/zz-kam and
+# /etc/initramfs/post-update.d/zz-kam: the menu of KAM follows the kernels.
+# The name puts it behind the hook that makes the initrd. An error here must
+# not leave a kernel package half installed.
+for tool in /usr/sbin/kam-install /usr/local/sbin/kam-install; do
+    [ -x "$tool" ] || continue
+    "$tool" entries >&2 ||
+        echo "W: the boot entries of KAM are not up to date" >&2
+    break
+done
+exit 0

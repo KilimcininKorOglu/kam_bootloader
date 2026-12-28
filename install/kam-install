@@ -1,0 +1,652 @@
+#!/bin/sh
+# kam-install: put KAM on the disk of this Linux system, or take it away.
+#
+# Usage: kam-install install [--uefi | --bios] [--mok-hash FILE]
+#        kam-install uninstall
+#        kam-install status
+#        kam-install update     copy the files of a new KAM version
+#        kam-install entries    write the boot entries again
+#
+# The boot loader that was there before stays on the disk. On UEFI its boot
+# entry stays too. On BIOS its boot sector is saved before KAM takes the
+# place, and the rest of it is not touched.
+set -eu
+export LC_ALL=C
+umask 022
+
+STATE_DIR=/var/lib/kam
+STATE=$STATE_DIR/state
+KEY=$STATE_DIR/kam.key
+CERT=$STATE_DIR/kam.crt
+CER=$STATE_DIR/kam.cer
+SAVED_MBR=$STATE_DIR/mbr.before
+CMDLINE=/etc/kernel/cmdline
+MARK='# Written by kam-install. Changes get lost at the next kernel update.'
+SB_VAR=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+
+MBR_CODE=440      # the disk signature and the partition table follow
+STAGE2_LBA_AT=432 # in mbr.bin
+VOLUME_AT=1984    # in stage2.bin, 64 bytes
+KEEP_FREE=1024    # sectors left to the boot loader that was there before
+SEARCH=8192       # sectors looked at for a free place
+
+say() { printf '%s\n' "kam-install: $*"; }
+die() {
+    printf '%s\n' "kam-install: $*" >&2
+    exit 1
+}
+need() {
+    for n_cmd in "$@"; do
+        command -v "$n_cmd" >/dev/null 2>&1 ||
+            die "the program $n_cmd is missing, install it first"
+    done
+}
+
+# ---------------- state ----------------
+
+get() { # KEY: its value, or nothing
+    [ ! -f "$STATE" ] || sed -n "s/^$1=//p" "$STATE"
+}
+
+put() { # KEY VALUE
+    {
+        [ ! -f "$STATE" ] || sed "/^$1=/d" "$STATE"
+        printf '%s=%s\n' "$1" "$2"
+    } >"$STATE.new"
+    replace "$STATE.new" "$STATE"
+}
+
+replace() { # NEW OLD: a crash leaves one of the two
+    sync
+    mv -f "$1" "$2"
+    sync
+}
+
+copy() { # FROM TO, whole or not at all
+    cp "$1" "$2.new"
+    cmp -s "$1" "$2.new" || die "$2 cannot be written"
+    replace "$2.new" "$2"
+}
+
+# ---------------- this system ----------------
+
+files_dir() { # where the programs of KAM are
+    f_dir=$(dirname "$(readlink -f "$0")")
+    [ -f "$f_dir/stage2.bin" ] || f_dir=/usr/lib/kam
+    [ -f "$f_dir/stage2.bin" ] || die "the files of KAM are missing"
+    printf '%s\n' "$f_dir"
+}
+
+arch() {
+    case $(uname -m) in
+    x86_64) echo x64 ;;
+    aarch64) echo aa64 ;;
+    *) die "KAM does not support this processor" ;;
+    esac
+}
+
+# FIELD of the file system that PATH is on. An automount has a line of its
+# own before the real one.
+mounted() { # FIELD PATH
+    ls "$2" >/dev/null 2>&1 || return 0
+    findmnt -nro "$1" -T "$2" | tail -n 1
+}
+
+# Sets BOOT_SRC, BOOT_UUID and PREFIX, which is /boot as the boot loader
+# sees it. Dies when KAM cannot read the kernels.
+find_boot() {
+    BOOT_SRC=$(mounted SOURCE /boot)
+    BOOT_UUID=$(mounted UUID /boot)
+    b_type=$(mounted FSTYPE /boot)
+    case $b_type in
+    ext2 | ext3 | ext4 | vfat) ;;
+    *) die "/boot is on $b_type, which KAM cannot read" ;;
+    esac
+    [ "$(mounted TARGET /boot)" = /boot ] && PREFIX= || PREFIX=/boot
+    [ -n "$BOOT_UUID" ] || die "the file system of /boot has no UUID"
+    PART=$(basename "$(readlink -f "$BOOT_SRC")")
+    [ -f "/sys/class/block/$PART/partition" ] ||
+        die "/boot is on $BOOT_SRC. KAM reads plain partitions only"
+}
+
+disk_of() { # PARTITION, both as names in /sys/class/block
+    basename "$(dirname "$(readlink -f "/sys/class/block/$1")")"
+}
+
+secure_boot() {
+    [ -f "$SB_VAR" ] &&
+        [ "$(od -An -tu1 -j4 -N1 "$SB_VAR" | tr -d ' ')" = 1 ]
+}
+
+# ---------------- boot entries ----------------
+
+os_release() { # KEY
+    # shellcheck source=/dev/null
+    (. /etc/os-release && eval "printf '%s' \"\${$1:-}\"")
+}
+
+# The options of the running kernel that belong to every start. One word may
+# have blanks between quotes.
+running_options() {
+    awk '
+    function flush() {
+        if (word != "" && word !~ /^(BOOT_IMAGE|initrd|systemd\.unit|systemd\.run[a-z_]*|init|rdinit|break)=/ \
+            && word !~ /^(single|s|S|1|3|5|rescue|emergency|break)$/)
+            line = line (line == "" ? "" : " ") word
+        word = ""
+    }
+    {
+        for (i = 1; i <= length($0); i++) {
+            c = substr($0, i, 1)
+            if (c == "\"") quoted = !quoted
+            if (c == " " && !quoted) flush(); else word = word c
+        }
+        flush()
+        print line
+        exit
+    }' /proc/cmdline
+}
+
+# The options come from a file: a start with a changed line, or a hook that
+# runs in a chroot, must not put its own options into every entry.
+save_options() {
+    [ ! -s "$CMDLINE" ] || return 0
+    [ "$ACTION" = install ] || die "$CMDLINE is missing"
+    o_line=$(running_options)
+    case " $o_line " in
+    *" root="*) ;;
+    *) die "the running kernel has no root= option. Write the options of your kernel to $CMDLINE" ;;
+    esac
+    mkdir -p "$(dirname "$CMDLINE")"
+    printf '%s\n' "$o_line" >"$CMDLINE.new"
+    replace "$CMDLINE.new" "$CMDLINE"
+    say "the kernel options are in $CMDLINE: $o_line"
+}
+
+is_ours() { # FILE
+    [ "$(head -n 1 "$1")" = "$MARK" ]
+}
+
+foreign_entry() { # VERSION: another program wrote an entry for this kernel
+    for e_file in /boot/loader/entries/*.conf; do
+        [ -f "$e_file" ] || continue
+        ! is_ours "$e_file" || continue
+        if awk -v v="/vmlinuz-$1" '$1 == "linux" &&
+            substr($2, length($2) - length(v) + 1) == v { hit = 1 }
+            END { exit !hit }' "$e_file"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+write_entry() { # VERSION
+    e_new=/boot/loader/entries/kam-$1.conf
+    {
+        printf '%s\n' "$MARK" "title $(os_release PRETTY_NAME)" \
+            "version $1" "sort-key $(os_release ID)" \
+            "linux $PREFIX/vmlinuz-$1"
+        for e_initrd in "initrd.img-$1" "initramfs-$1.img" "initrd-$1"; do
+            [ ! -f "/boot/$e_initrd" ] ||
+                printf '%s\n' "initrd $PREFIX/$e_initrd"
+        done
+        printf '%s\n' "options $(tr '\n' ' ' <"$CMDLINE")"
+    } >"$e_new.new"
+    replace "$e_new.new" "$e_new"
+}
+
+# One entry for each kernel in /boot that has none.
+write_entries() {
+    mkdir -p /boot/loader/entries
+    for e_kernel in /boot/vmlinuz-*; do
+        [ -f "$e_kernel" ] && [ ! -L "$e_kernel" ] || continue
+        e_ver=${e_kernel#/boot/vmlinuz-}
+        if ! foreign_entry "$e_ver"; then
+            save_options
+            write_entry "$e_ver"
+        fi
+    done
+    for e_old in /boot/loader/entries/kam-*.conf; do
+        [ -f "$e_old" ] || continue
+        is_ours "$e_old" || continue
+        e_ver=${e_old#/boot/loader/entries/kam-}
+        e_ver=${e_ver%.conf}
+        if [ ! -f "/boot/vmlinuz-$e_ver" ] || foreign_entry "$e_ver"; then
+            rm -f "$e_old"
+        fi
+    done
+}
+
+remove_entries() {
+    for e_old in /boot/loader/entries/kam-*.conf; do
+        [ -f "$e_old" ] || continue
+        is_ours "$e_old" || continue
+        rm -f "$e_old"
+    done
+}
+
+# KAM must have something to start before it becomes the boot loader.
+check_entries() {
+    set -- /boot/loader/entries/*.conf
+    [ ! -f "$1" ] || return 0
+    set -- "${ESP:-/boot}"/EFI/Linux/*.efi
+    [ -f "$1" ] || die "no kernel found in /boot"
+}
+
+write_config() { # DIRECTORY
+    mkdir -p "$1"
+    [ ! -f "$1/KAM.INI" ] || return 0
+    printf '%s\n' '# Settings of KAM. The kernels need no lines here.' \
+        'timeout 5' >"$1/KAM.INI.new"
+    replace "$1/KAM.INI.new" "$1/KAM.INI"
+}
+
+# ---------------- BIOS ----------------
+
+sectors_of() { # FILE
+    echo $((($(wc -c <"$1") + 511) / 512))
+}
+
+# Sets AREA_START and AREA_END, the sectors of the disk that no partition
+# with data uses: the BIOS boot partition, or the gap before the first one.
+find_area() { # DISK
+    a_type=$(blkid -p -o value -s PTTYPE "/dev/$1") ||
+        die "/dev/$1 has no partition table"
+    case $a_type in
+    gpt)
+        a_part=$(lsblk -nro NAME,PARTTYPE "/dev/$1" | awk '
+            tolower($2) == "21686148-6449-6e6f-744e-656564454649" {
+                print $1; exit }')
+        [ -n "$a_part" ] || die "/dev/$1 has no BIOS boot partition"
+        AREA_START=$(cat "/sys/class/block/$a_part/start")
+        AREA_END=$((AREA_START + $(cat "/sys/class/block/$a_part/size")))
+        ;;
+    dos)
+        AREA_START=1
+        AREA_END=$(cat "/sys/block/$1/$1"*/start | sort -n | head -n 1)
+        ;;
+    *) die "KAM does not know the partition table $a_type" ;;
+    esac
+    [ $((AREA_END - AREA_START)) -le $SEARCH ] ||
+        AREA_END=$((AREA_START + SEARCH))
+}
+
+# The first sector of COUNT empty ones in the area, not before FROM. A used
+# sector may belong to a boot loader or to a copy protection.
+find_empty() { # DISK COUNT FROM
+    dd if="/dev/$1" bs=512 skip="$3" count=$((AREA_END - $3)) 2>/dev/null |
+        od -An -v -tx1 -w512 | awk -v need="$2" -v at="$3" '
+        { run = /[1-9a-f]/ ? 0 : run + 1 }
+        run == need && !found { print at + NR - need; found = 1 }'
+}
+
+find_place() { # DISK COUNT
+    p_at=
+    [ $((AREA_START + KEEP_FREE)) -ge "$AREA_END" ] ||
+        p_at=$(find_empty "$1" "$2" $((AREA_START + KEEP_FREE)))
+    [ -n "$p_at" ] || p_at=$(find_empty "$1" "$2" "$AREA_START")
+    [ -n "$p_at" ] || die "no room for KAM on /dev/$1: it needs $2 empty sectors before the first partition or in the BIOS boot partition. Nothing was changed"
+    echo "$p_at"
+}
+
+little_endian() { # NUMBER, as 8 bytes
+    l_n=$1
+    for _ in 1 2 3 4 5 6 7 8; do
+        # shellcheck disable=SC2059
+        printf "\\$(printf %03o $((l_n % 256)))"
+        l_n=$((l_n / 256))
+    done
+}
+
+write_sectors() { # FILE DISK SECTOR, and read them back from the disk
+    w_count=$(sectors_of "$1")
+    dd if="$1" of="/dev/$2" bs=512 seek="$3" conv=notrunc,fsync 2>/dev/null
+    read_sectors "$2" "$3" "$w_count" "$TMP/back"
+    cmp -s -n "$(wc -c <"$1")" "$1" "$TMP/back" ||
+        die "/dev/$2 does not keep what was written to sector $3"
+}
+
+read_sectors() { # DISK SECTOR COUNT FILE
+    dd if="/dev/$1" of="$4" bs=512 skip="$2" count="$3" iflag=direct \
+        2>/dev/null
+    [ "$(wc -c <"$4")" = $(($3 * 512)) ] || die "/dev/$1 cannot be read"
+}
+
+clear_sectors() { # DISK SECTOR COUNT
+    dd if=/dev/zero of="/dev/$1" bs=512 seek="$2" count="$3" \
+        conv=notrunc,fsync 2>/dev/null
+}
+
+same_code() { # FILE FILE: the boot code, without the partition table
+    cmp -s -n $MBR_CODE "$1" "$2"
+}
+
+write_mbr() { # DISK FILE-WITH-CODE: keeps the disk signature and the table
+    read_sectors "$1" 0 1 "$TMP/mbr"
+    dd if="$2" of="$TMP/mbr" bs=1 count=$MBR_CODE conv=notrunc 2>/dev/null
+    write_sectors "$TMP/mbr" "$1" 0
+}
+
+save_mbr() { # DISK
+    read_sectors "$1" 0 1 "$TMP/now"
+    if [ -f "$STATE_DIR/mbr.kam" ] && same_code "$TMP/now" "$STATE_DIR/mbr.kam"; then
+        return 0 # KAM is there already, the copy is from before
+    fi
+    copy "$TMP/now" "$SAVED_MBR"
+}
+
+# Everything that can stop an installation is looked at before the first write.
+plan_bios() {
+    [ "$(arch)" = x64 ] || die "BIOS needs an x86 processor"
+    b_disk=$(disk_of "$PART")
+    [ "$(cat "/sys/block/$b_disk/queue/logical_block_size")" = 512 ] ||
+        die "/dev/$b_disk does not have sectors of 512 bytes"
+    b_count=$(sectors_of "$FILES/stage2.bin")
+    find_area "$b_disk"
+    b_at=$(find_place "$b_disk" "$b_count")
+}
+
+install_bios() {
+    cp "$FILES/stage2.bin" "$TMP/stage2"
+    printf %s "$BOOT_UUID" |
+        dd of="$TMP/stage2" bs=1 seek=$VOLUME_AT conv=notrunc 2>/dev/null
+    cp "$FILES/mbr.bin" "$TMP/mbr.kam"
+    little_endian "$b_at" |
+        dd of="$TMP/mbr.kam" bs=1 seek=$STAGE2_LBA_AT conv=notrunc 2>/dev/null
+
+    write_config /boot/KAM
+    save_mbr "$b_disk"
+    b_old=$(get stage2) b_old_count=$(get stage2_count)
+    write_sectors "$TMP/stage2" "$b_disk" "$b_at"
+    # From here on uninstall knows what to take away.
+    put mode bios
+    put disk_id "$(disk_id "$b_disk")"
+    put stage2 "$b_at"
+    put stage2_count "$b_count"
+    copy "$TMP/mbr.kam" "$STATE_DIR/mbr.kam"
+    write_mbr "$b_disk" "$TMP/mbr.kam"
+    [ -z "$b_old" ] || clear_sectors "$b_disk" "$b_old" "$b_old_count"
+    say "KAM starts from /dev/$b_disk. The boot sector from before is in $SAVED_MBR"
+}
+
+disk_id() { # DISK: stays the same when the name of the disk changes
+    blkid -p -o value -s PTUUID "/dev/$1"
+}
+
+saved_disk() { # the disk that KAM was installed on
+    s_id=$(get disk_id)
+    for s_dir in /sys/block/*; do
+        s_disk=${s_dir##*/}
+        case $s_disk in loop* | ram* | zram* | sr*) continue ;; esac
+        if [ "$(disk_id "$s_disk" 2>/dev/null)" = "$s_id" ]; then
+            echo "$s_disk"
+            return 0
+        fi
+    done
+    return 1
+}
+
+bios_active() { # DISK
+    read_sectors "$1" 0 1 "$TMP/now"
+    [ -f "$STATE_DIR/mbr.kam" ] && same_code "$TMP/now" "$STATE_DIR/mbr.kam"
+}
+
+uninstall_bios() {
+    u_disk=$(saved_disk) || die "the disk that KAM was installed on is missing"
+    if bios_active "$u_disk"; then
+        [ "$(wc -c <"$SAVED_MBR")" = 512 ] || die "$SAVED_MBR is damaged"
+        write_mbr "$u_disk" "$SAVED_MBR"
+        say "the boot sector from before is back on /dev/$u_disk"
+        clear_sectors "$u_disk" "$(get stage2)" "$(get stage2_count)"
+    else
+        say "another boot loader is in the boot sector of /dev/$u_disk, it stays"
+    fi
+}
+
+# ---------------- UEFI ----------------
+
+find_esp() { # sets ESP, ESP_DISK and ESP_NUMBER
+    for ESP in /boot/efi /efi /boot; do
+        [ "$(mounted FSTYPE "$ESP")" = vfat ] || continue
+        [ "$(mounted TARGET "$ESP")" = "$ESP" ] || continue
+        p_name=$(basename "$(readlink -f "$(mounted SOURCE "$ESP")")")
+        [ -f "/sys/class/block/$p_name/partition" ] || continue
+        ESP_DISK=/dev/$(disk_of "$p_name")
+        ESP_NUMBER=$(cat "/sys/class/block/$p_name/partition")
+        return 0
+    done
+    die "no EFI system partition is mounted on /boot/efi, /efi or /boot"
+}
+
+# Sets SHIM and MOKM. The shim of the distribution trusts its kernels.
+find_shim() {
+    s_id=$(os_release ID)
+    for s_dir in "$ESP/EFI/$s_id" "$ESP"/EFI/*; do
+        [ "$s_dir" != "$ESP/EFI/KAM" ] || continue
+        SHIM=$s_dir/shim$ARCH.efi MOKM=$s_dir/mm$ARCH.efi
+        [ ! -f "$SHIM" ] || [ ! -f "$MOKM" ] || return 0
+    done
+    SHIM=/usr/lib/shim/shim$ARCH.efi.signed
+    for MOKM in "/usr/lib/shim/mm$ARCH.efi.signed" "/usr/lib/shim/mm$ARCH.efi"; do
+        [ ! -f "$SHIM" ] || [ ! -f "$MOKM" ] || return 0
+    done
+    die "Secure Boot is on and shim is missing. Install the package shim-signed (Fedora: shim-$ARCH) first"
+}
+
+make_key() {
+    [ ! -f "$KEY" ] || [ ! -f "$CERT" ] || return 0
+    (
+        umask 077
+        openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+            -subj "/CN=KAM boot loader key of this computer" \
+            -keyout "$KEY.new" -out "$CERT" 2>/dev/null
+    )
+    replace "$KEY.new" "$KEY"
+    openssl x509 -in "$CERT" -outform DER -out "$CER"
+}
+
+key_enrolled() {
+    mokutil --test-key "$CER" 2>/dev/null | grep -q 'already enrolled'
+}
+
+copy_efi() { # the programs of KAM
+    e_dir=$ESP/EFI/KAM
+    mkdir -p "$e_dir"
+    if secure_boot; then
+        sbsign --key "$KEY" --cert "$CERT" --output "$TMP/kam.efi" \
+            "$FILES/$KAM_EFI" 2>/dev/null || die "KAM cannot be signed"
+        copy "$SHIM" "$e_dir/shim$ARCH.efi"
+        copy "$MOKM" "$e_dir/mm$ARCH.efi"
+        copy "$TMP/kam.efi" "$e_dir/grub$ARCH.efi"
+        START=shim$ARCH.efi
+    else
+        copy "$FILES/$KAM_EFI" "$e_dir/grub$ARCH.efi"
+        START=grub$ARCH.efi
+    fi
+}
+
+boot_numbers() { # of the boot entries of KAM
+    efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\{0,1\} KAM\([[:space:]].*\)\{0,1\}$/\1/p'
+}
+
+remove_boot_entries() { # except NUMBER
+    for r_n in $(boot_numbers); do
+        [ "$r_n" = "${1:-}" ] || efibootmgr -q -b "$r_n" -B
+    done
+}
+
+# A new boot entry of KAM. HOW is --create: the first one in the boot order,
+# or --create-only: not in it. Sets NUMBER.
+add_boot_entry() { # HOW
+    n_before=$(boot_numbers)
+    efibootmgr -q "$1" --disk "$ESP_DISK" --part "$ESP_NUMBER" \
+        --label KAM --loader "\\EFI\\KAM\\$START" 2>"$TMP/efi" || {
+        cat "$TMP/efi" >&2
+        die "the firmware does not take a boot entry"
+    }
+    NUMBER=
+    for n_n in $(boot_numbers); do
+        case " $(echo "$n_before" | tr '\n' ' ') " in
+        *" $n_n "*) ;;
+        *) NUMBER=$n_n ;;
+        esac
+    done
+    [ -n "$NUMBER" ] || die "the firmware did not keep the boot entry"
+    remove_boot_entries "$NUMBER"
+}
+
+# The key counts only after the user confirmed it at the next start. Until
+# then the boot order stays, so the computer starts as before.
+ask_for_key() {
+    say "Secure Boot is on, so the key of KAM must be confirmed once."
+    if [ -n "$MOK_HASH" ]; then
+        mokutil --hash-file "$MOK_HASH" --import "$CER"
+    else
+        say "Choose a password now. The next start asks for it."
+        mokutil --import "$CER"
+    fi || die "the key cannot be handed to shim"
+    add_boot_entry --create-only
+    efibootmgr -q --bootnext "$NUMBER"
+    put phase key
+    say "Restart now. Select: Enroll MOK, Continue, Yes, then type the password."
+    say "Then run 'kam-install install' again. Until then this computer starts as before."
+}
+
+plan_uefi() {
+    need efibootmgr
+    [ -d /sys/firmware/efi/efivars ] || die "this system was not started by UEFI"
+    find_esp
+    e_free=$(df -Pk "$ESP" | awk 'NR == 2 { print $4 }')
+    [ "$e_free" -ge 4096 ] || die "$ESP needs 4 MB of free space"
+    ARCH=$(arch)
+    KAM_EFI=BOOT$(echo "$ARCH" | tr '[:lower:]' '[:upper:]').EFI
+    if secure_boot; then
+        need mokutil sbsign openssl
+        find_shim
+    fi
+}
+
+install_uefi() {
+    ! secure_boot || make_key
+    copy_efi
+    write_config "$ESP/KAM"
+    put mode uefi
+    [ "$ACTION" != update ] || return 0
+    put phase open
+    if secure_boot && ! key_enrolled; then
+        ask_for_key
+        return 0
+    fi
+    add_boot_entry --create
+    put phase 'done'
+    say "KAM is the first boot entry. The boot entries from before are still there"
+}
+
+uninstall_uefi() {
+    need efibootmgr
+    find_esp
+    remove_boot_entries
+    for u_file in "$ESP"/EFI/KAM/shim*.efi "$ESP"/EFI/KAM/mm*.efi \
+        "$ESP"/EFI/KAM/grub*.efi; do
+        [ ! -f "$u_file" ] || rm -f "$u_file"
+    done
+    rmdir "$ESP/EFI/KAM" 2>/dev/null || true
+    say "the boot entry of KAM is gone, the next one starts"
+}
+
+# ---------------- commands ----------------
+
+do_install() {
+    need findmnt lsblk blkid od awk cmp dd
+    FILES=$(files_dir)
+    find_boot
+    [ -n "$MODE" ] || MODE=$(get mode)
+    [ -n "$MODE" ] || { [ -d /sys/firmware/efi ] && MODE=uefi || MODE=bios; }
+    i_was=$(get mode)
+    [ -z "$i_was" ] || [ "$i_was" = "$MODE" ] ||
+        die "KAM is installed for $i_was. Run 'kam-install uninstall' first"
+    ESP=
+    "plan_$MODE"
+    write_entries
+    check_entries
+    mkdir -p "$STATE_DIR"
+    chmod 700 "$STATE_DIR"
+    "install_$MODE"
+}
+
+do_uninstall() {
+    MODE=$(get mode)
+    [ -n "$MODE" ] || die "KAM is not installed"
+    "uninstall_$MODE"
+    remove_entries
+    rm -f "$STATE"
+    say "your settings (KAM.INI, $CMDLINE) and $STATE_DIR stay on the disk"
+}
+
+do_status() {
+    MODE=$(get mode)
+    [ -n "$MODE" ] || {
+        say "not installed"
+        return 0
+    }
+    say "installed for $MODE"
+    if [ "$MODE" = bios ]; then
+        s_disk=$(saved_disk) || die "the disk that KAM was installed on is missing"
+        if bios_active "$s_disk"; then
+            say "KAM starts from /dev/$s_disk"
+        else
+            say "another boot loader is in the boot sector of /dev/$s_disk"
+        fi
+    elif [ "$(get phase)" = key ]; then
+        say "waiting: restart, confirm the key, then run 'kam-install install'"
+    elif [ "$(get phase)" != 'done' ]; then
+        say "the installation is not complete, run 'kam-install install' again"
+    else
+        need efibootmgr
+        s_first=$(efibootmgr | sed -n 's/^BootOrder: \([0-9A-Fa-f]*\).*/\1/p')
+        case " $(boot_numbers | tr '\n' ' ') " in
+        *" $s_first "*) say "KAM is the first boot entry" ;;
+        *) say "another boot entry comes before KAM" ;;
+        esac
+    fi
+}
+
+# Hooks and packages call these two on every system.
+do_update() { [ -z "$(get mode)" ] || do_install; }
+do_entries() {
+    [ -n "$(get mode)" ] || return 0
+    find_boot
+    write_entries
+}
+
+usage() {
+    sed -n '4,8s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+}
+
+[ $# -ge 1 ] || usage
+ACTION=$1
+shift
+MODE='' MOK_HASH=''
+while [ $# -gt 0 ]; do
+    case $1 in
+    --uefi | --bios) MODE=${1#--} ;;
+    --mok-hash)
+        [ $# -ge 2 ] || usage
+        MOK_HASH=$2
+        [ -s "$MOK_HASH" ] || die "$MOK_HASH is empty or missing"
+        shift
+        ;;
+    *) usage ;;
+    esac
+    shift
+done
+case $ACTION in
+install | uninstall | status | update | entries) ;;
+*) usage ;;
+esac
+[ "$(id -u)" = 0 ] || die "run this as root"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
+"do_$ACTION"

@@ -29,7 +29,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
-test-all: test-bios unittest complexity check-msvc \
+test-all: test-bios unittest complexity check-msvc check-install \
   test-x64 test-chain-x64 test-iso-x64 test-isoboot-x64 test-isobig-x64 \
   test-config-x64 test-win-x64 \
   test-linux-x64 test-gop-x64 test-cd-bios test-cd-efi test-usb-bios \

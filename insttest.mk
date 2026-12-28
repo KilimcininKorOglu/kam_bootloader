@@ -24,4 +24,19 @@ test-installed-x64: $(BUILD)/esp_installed.img
 	  -drive format=raw,file=$(BUILD)/esp_installed.img -nographic -net none
 	! grep -a -q -i -e "2) " -e "fbx64" $(BUILD)/test_installed_x64.log
 
-.PHONY: test-installed-x64
+# --- The installer, in a real Debian. Not part of test-all, because it needs
+# a system image and packages (see tests/test_install.py):
+#   make test-install IMAGE=debian-13-genericcloud-amd64.raw PACKAGES=debs
+# CASES picks some of: bios uefi refuse secboot.
+QEMU_X64_VARS ?= /opt/homebrew/share/qemu/edk2-i386-vars.fd
+test-install: uefi-x64 uefi-aa64 $(BUILD)/mbr.bin $(BUILD)/stage2.bin \
+  $(SHIM)/OVMF_VARS_4M.ms.fd
+	python3 tests/test_install.py --image $(IMAGE) --packages $(PACKAGES) \
+	  --build $(BUILD) --firmware $(QEMU_X64_FW) --vars $(QEMU_X64_VARS) \
+	  --e2fsprogs $(dir $(MKE2FS)) $(CASES)
+
+# --- The scripts are plain POSIX sh.
+check-install:
+	shellcheck -s sh install/kam-install install/kernel-hook
+
+.PHONY: test-installed-x64 test-install check-install
