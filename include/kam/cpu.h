@@ -46,4 +46,25 @@ static inline void kam_cpu_halt(void) {
 #endif
 #endif
 
+/* Make copied code visible to instruction fetch. x86 does this in
+ * hardware. AArch64 needs the data cache cleaned and the instruction
+ * cache invalidated for every line (smallest line size from CTR_EL0). */
+static inline void kam_cpu_sync_code(kam_u64 addr, kam_u64 len) {
+#if defined(__aarch64__)
+    kam_u64 ctr, line, p;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    line = (kam_u64)4 << ((ctr >> 16) & 15);
+    for (p = addr & ~(line - 1); p < addr + len; p += line)
+        __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish" : : : "memory");
+    line = (kam_u64)4 << (ctr & 15);
+    for (p = addr & ~(line - 1); p < addr + len; p += line)
+        __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish\n\tisb" : : : "memory");
+#else
+    (void)addr;
+    (void)len;
+#endif
+}
+
 #endif

@@ -461,9 +461,14 @@ static kam_status_t kam_load_elf(kam_ctx_t *c, const kam_char16 *path,
         return KAM_EFI_UNSUPPORTED;
     }
     s = kam_claim_segments(c->bs, segs, nseg);
-    if (!KAM_EFI_ERROR(s))
-        kam_elf_commit(kimg, segs, nseg);
-    return s;
+    if (KAM_EFI_ERROR(s))
+        return s;
+    kam_elf_commit(kimg, segs, nseg);
+    while (nseg > 0) {
+        nseg--;
+        kam_cpu_sync_code(segs[nseg].paddr, segs[nseg].memsz);
+    }
+    return KAM_EFI_SUCCESS;
 }
 
 /* On GOP consoles ConOut text shares the framebuffer, so earlier text
