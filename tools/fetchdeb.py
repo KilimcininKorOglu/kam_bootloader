@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""fetchdeb.py: take files out of a pinned Ubuntu package. The package comes
-from Launchpad, which keeps every published version, and must have the
-given SHA-256: otherwise nothing is written.
-Usage: fetchdeb.py --deb NAME.deb --sha256 HEX --out DIR PATH_IN_PACKAGE...
+"""fetchdeb.py: take files out of a pinned Debian or Ubuntu package. The
+package must have the given SHA-256: otherwise nothing is written. Use an
+archive that keeps every version: snapshot.debian.org or Launchpad.
+Usage: fetchdeb.py --url URL --sha256 HEX --out DIR PATH_IN_PACKAGE...
 """
 import argparse
 import hashlib
@@ -12,17 +12,16 @@ import sys
 import tempfile
 import urllib.request
 
-BASE = "https://launchpad.net/ubuntu/+archive/primary/+files/"
 AR_MAGIC = b"!<arch>\n"
 AR_HEADER = 60
 
 
-def download(name: str, sha256: str) -> bytes:
-    with urllib.request.urlopen(BASE + name, timeout=120) as r:
+def download(url: str, sha256: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=120) as r:
         data = r.read()
     got = hashlib.sha256(data).hexdigest()
     if got != sha256:
-        raise ValueError(f"{name}: SHA-256 is {got}, expected {sha256}")
+        raise ValueError(f"{url}: SHA-256 is {got}, expected {sha256}")
     return data
 
 
@@ -63,19 +62,19 @@ def extract(archive: bytes, members: 'list[str]', out: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--deb", required=True)
+    ap.add_argument("--url", required=True)
     ap.add_argument("--sha256", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("members", nargs="+")
     a = ap.parse_args()
     try:
-        archive = data_member(download(a.deb, a.sha256))
+        archive = data_member(download(a.url, a.sha256))
         os.makedirs(a.out, exist_ok=True)
         extract(archive, a.members, a.out)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
         print(f"fetchdeb: {e}", file=sys.stderr)
         return 1
-    print(f"fetchdeb: {a.deb}: {len(a.members)} files in {a.out}")
+    print(f"fetchdeb: {len(a.members)} files in {a.out}")
     return 0
 
 

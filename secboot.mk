@@ -1,31 +1,42 @@
 # Secure Boot images and tests, included by the Makefile.
 #
 # shim (signed by Microsoft) starts KAM as GRUBX64.EFI or GRUBAA64.EFI,
-# which is signed with the key of the user. shim and the test firmware come
-# from pinned Ubuntu packages, checked by SHA-256.
+# which is signed with the key of the user. shim comes from pinned Debian
+# packages, the test firmware from pinned Ubuntu packages, all checked by
+# SHA-256.
 SHIM := $(BUILD)/shim
-SHIM_VER := 1.59+15.8-0ubuntu2
+SNAPSHOT := https://snapshot.debian.org/file
+LAUNCHPAD := https://launchpad.net/ubuntu/+archive/primary/+files
 EDK2_VER := 2025.11-3ubuntu7.4
-SHIM_SHA_x64 := f8ed71ce2d91a304b6d5eb84997f846f331b554578bc02dbfe78e13ad8ac81a9
-SHIM_SHA_aa64 := 48f6301b173cf306cb2ae52aee0b290ded10d01c782fec4b29d73cd5621a5cc4
 OVMF_SHA := 209664fecfa07129d1b7d1efe34199bb61f09d9e9f1face28d23b1f511b576b4
 AAVMF_SHA := fff3b064b429b0c5f84d896dda60ec96e5747b206b4012b8f870cf994789e792
-DEB_ARCH_x64 := amd64
-DEB_ARCH_aa64 := arm64
 
-# "dualsigned" carries the signatures of both Microsoft CAs, 2011 and 2023.
-$(SHIM)/shim%.efi.dualsigned:
-	python3 tools/fetchdeb.py --deb shim-signed_$(SHIM_VER)_$(DEB_ARCH_$*).deb \
-	  --sha256 $(SHIM_SHA_$*) --out $(SHIM) \
-	  usr/lib/shim/shim$*.efi.dualsigned usr/lib/shim/mm$*.efi
+# shim-signed 1.51+16.1-2 and shim-helpers-*-signed 1+16.1+2 (MokManager).
+# snapshot.debian.org names a file by its SHA-1.
+SHIM_ID_x64 := 41c37e9daf9c9166ad3c98db4943f35b16e7ef77
+SHIM_SHA_x64 := 993868c31cca3eab054a0c51c124a4a8b3904f49fb002feb4b09cb9415200e74
+MOKM_ID_x64 := 114c51efcf48c1134c8401e880725b6d362fe801
+MOKM_SHA_x64 := 6a6d340710ffc067198af33785d1e04836b2cc0d259ec4b080a06604d333a8cb
+SHIM_ID_aa64 := a335a26fa0393af87e9c05128b9766fbdc803f95
+SHIM_SHA_aa64 := ad83dab5f01f550344e71dce28ef9d50d02251c96699828c1899c6d284f5cf54
+MOKM_ID_aa64 := 5abb188a0e63a1b4e100213f750258b8baf0474c
+MOKM_SHA_aa64 := d1eab420871ff3d5f7cc93836274f6873fd1960db171f6d6231b276f68c1cd1a
+
+# This shim carries the signatures of both Microsoft CAs, 2011 and 2023: PCs
+# that trust only one of them start it too.
+$(SHIM)/shim%.efi.signed:
+	python3 tools/fetchdeb.py --url $(SNAPSHOT)/$(MOKM_ID_$*) \
+	  --sha256 $(MOKM_SHA_$*) --out $(SHIM) usr/lib/shim/mm$*.efi.signed
+	python3 tools/fetchdeb.py --url $(SNAPSHOT)/$(SHIM_ID_$*) \
+	  --sha256 $(SHIM_SHA_$*) --out $(SHIM) usr/lib/shim/shim$*.efi.signed
 
 $(SHIM)/OVMF_VARS_4M.ms.fd:
-	python3 tools/fetchdeb.py --deb ovmf-generic_$(EDK2_VER)_all.deb \
+	python3 tools/fetchdeb.py --url $(LAUNCHPAD)/ovmf-generic_$(EDK2_VER)_all.deb \
 	  --sha256 $(OVMF_SHA) --out $(SHIM) \
 	  usr/share/OVMF/OVMF_CODE_4M.secboot.fd usr/share/OVMF/OVMF_VARS_4M.ms.fd
 
 $(SHIM)/AAVMF_VARS.ms.fd:
-	python3 tools/fetchdeb.py --deb qemu-efi-aarch64_$(EDK2_VER)_all.deb \
+	python3 tools/fetchdeb.py --url $(LAUNCHPAD)/qemu-efi-aarch64_$(EDK2_VER)_all.deb \
 	  --sha256 $(AAVMF_SHA) --out $(SHIM) \
 	  usr/share/AAVMF/AAVMF_CODE.secboot.fd usr/share/AAVMF/AAVMF_VARS.ms.fd
 
@@ -38,6 +49,13 @@ $(BUILD)/sb_test.crt:
 	openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
 	  -subj "/CN=KAM throwaway test key" -keyout $(BUILD)/sb_test.key -out $@
 
+# Changes only when another certificate comes: file times do not tell that
+# build/ still holds files signed with the key of the build before.
+$(BUILD)/sb_cert.id: $(SB_CERT) FORCE
+	@openssl x509 -in $(SB_CERT) -noout -fingerprint -sha256 > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+FORCE:
+
 .PRECIOUS: $(BUILD)/sb_%.signed
 $(BUILD)/sb_%.signed: $(BUILD)/% $(BUILD)/sb_cert.id
 	@rm -f $@
@@ -49,23 +67,16 @@ $(BUILD)/$(SB_CER): $(BUILD)/sb_cert.id
 	openssl x509 -in $(SB_CERT) -outform DER -out $@
 
 # What every Secure Boot volume holds: $(call sb_files,x64,X64)
-# Changes only when another certificate comes: file times do not tell that
-# build/ still holds files signed with the key of the build before.
-$(BUILD)/sb_cert.id: $(SB_CERT) FORCE
-	@openssl x509 -in $(SB_CERT) -noout -fingerprint -sha256 > $@.new
-	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
-FORCE:
-
-sb_files = --$(1) $(SHIM)/shim$(1).efi.dualsigned \
+sb_files = --$(1) $(SHIM)/shim$(1).efi.signed \
 	  --extra $(BUILD)/sb_BOOT$(2).EFI.signed:EFI/BOOT/grub$(1).efi \
-	  --extra $(SHIM)/mm$(1).efi:EFI/BOOT/mm$(1).efi \
+	  --extra $(SHIM)/mm$(1).efi.signed:EFI/BOOT/mm$(1).efi \
 	  --extra $(BUILD)/$(SB_CER):$(SB_CER) \
 	  --extra $(BUILD)/sb_HELLO$(2).EFI.signed:KAM/HELLO.EFI
 
 # --- USB stick for PCs with Secure Boot on or off, and for BIOS machines
 usb-secboot-img: $(BUILD)/usb_secboot.img
 $(BUILD)/usb_secboot.img: $(BUILD)/mbr.bin $(BUILD)/stage2.bin \
-  $(BUILD)/kernel-x64.elf $(SHIM)/shimx64.efi.dualsigned $(BUILD)/$(SB_CER) \
+  $(BUILD)/kernel-x64.elf $(SHIM)/shimx64.efi.signed $(BUILD)/$(SB_CER) \
   $(BUILD)/sb_BOOTX64.EFI.signed $(BUILD)/sb_HELLOX64.EFI.signed
 	python3 tools/mkesp.py --out $(BUILD)/esp_usb_sb.img --force --superfloppy \
 	  $(call sb_files,x64,X64) \
@@ -89,7 +100,7 @@ $(BUILD)/esp_sb_x64.img: $(BUILD)/sb_BOOTX64.EFI.signed \
   $(BUILD)/sb_HELLOX64.EFI.signed $(BUILD)/kernel-x64.elf
 $(BUILD)/esp_sb_aa64.img: $(BUILD)/sb_BOOTAA64.EFI.signed \
   $(BUILD)/sb_HELLOAA64.EFI.signed $(BUILD)/kernel-aa64.elf
-$(BUILD)/esp_sb_%.img: $(SHIM)/shim%.efi.dualsigned $(BUILD)/$(SB_CER) \
+$(BUILD)/esp_sb_%.img: $(SHIM)/shim%.efi.signed $(BUILD)/$(SB_CER) \
   $(BUILD)/sb_vmlinuz-%.bin.signed $(BUILD)/test_initrd.img \
   $(BUILD)/testcfg-sb.ini
 	python3 tools/mkesp.py --out $@ --force $(call sb_files,$*,$(SB_ARCH_$*)) \

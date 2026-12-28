@@ -66,8 +66,8 @@ sudo apt-get install -y nasm llvm clang lld \
 pipx install lizard
 ```
 
-Secure Boot hedefleri, sürümü sabitlenmiş yaklaşık 11 MB Ubuntu paketi
-indirir.
+Secure Boot hedefleri, sürümü sabitlenmiş yaklaşık 11 MB Debian ve
+Ubuntu paketi indirir.
 
 Linux'ta Makefile varsayılanları (Homebrew yolları) şöyle geçersiz
 kılınır:
@@ -204,7 +204,7 @@ bilgisayara bir kez tanıtırsınız.
      -subj "/CN=My KAM key" -keyout kam.key -out kam.crt
    ```
 
-2. USB imajını derleyin. Derleme shim'i Ubuntu'dan indirir ve SHA-256
+2. USB imajını derleyin. Derleme shim'i Debian'dan indirir ve SHA-256
    değerini denetler:
 
    ```sh

@@ -61,7 +61,8 @@ sudo apt-get install -y nasm llvm clang lld \
 pipx install lizard
 ```
 
-The Secure Boot targets download about 11 MB of pinned Ubuntu packages.
+The Secure Boot targets download about 11 MB of pinned Debian and Ubuntu
+packages.
 
 On Linux the Makefile defaults (Homebrew paths) are overridden:
 
@@ -195,7 +196,7 @@ with your own key. You add the key once, on the PC itself.
      -subj "/CN=My KAM key" -keyout kam.key -out kam.crt
    ```
 
-2. Build the USB image. The build downloads shim from Ubuntu and checks
+2. Build the USB image. The build downloads shim from Debian and checks
    its SHA-256:
 
    ```sh
