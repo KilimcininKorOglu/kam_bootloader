@@ -7,6 +7,10 @@
  * fscheck IMAGE fuzz SEED RUNS  damage the metadata at random and walk the
  *                               image again: it may fail, but it must end
  *                               and stay inside of its buffers
+ * fscheck DISK lvm              the files of every logical volume on the
+ *                               partitions of a disk
+ * fscheck DISK lvmfuzz SEED RUNS  the same with a damaged description of
+ *                               the volumes, with right checksums
  *
  * Built with AddressSanitizer. tests/test_fs.py compares the output with
  * the files that went into the image. */
@@ -16,6 +20,8 @@
 #include <string.h>
 
 #include "kam/fs.h"
+#include "kam/lvm.h"
+#include "kam/part.h"
 #include "kam/sha256.h"
 
 #define DEPTH_MAX 12
@@ -252,6 +258,135 @@ static void fuzz(image_t *m, long runs) {
     free(m->list);
 }
 
+/* ---------------- logical volumes ---------------- */
+
+static kam_pvs_t pvs;
+static kam_lv_t lv;
+
+static void find_pvs(image_t *m) {
+    static kam_blk_t disk;
+    kam_parts_t parts;
+    kam_part_t p;
+    kam_blk_init(&disk, image_read, m, 0, m->sectors);
+    if (!kam_parts_open(&parts, &disk))
+        die("the disk has no partitions");
+    pvs.count = 0;
+    while (kam_parts_next(&parts, &p)) {
+        kam_blk_init(&blk, image_read, m, p.start, p.count);
+        kam_pv_add(&pvs, &blk);
+    }
+}
+
+/* Every volume of the group of one physical volume. Returns how many. */
+static int show_group(const image_t *m, kam_u32 pv) {
+    kam_lv_status_t s;
+    kam_u32 i;
+    int shown = 0;
+    for (i = 0; (s = kam_lv_get(&pvs, pv, i, &blk, &lv)) != KAM_LV_END; i++) {
+        if (s != KAM_LV_OK) {
+            if (!quiet)
+                printf("skipped\n");
+            continue;
+        }
+        shown++;
+        kam_lv_blk(&blk, &lv);
+        if (kam_fs_mount(&fs, &blk) != KAM_FS_OK)
+            continue;
+        if (!quiet)
+            printf("mount %s uuid=%s segments=%u\n", fs.type, fs.uuid,
+                   lv.segs);
+        where(m, "/vmlinuz");
+        walk("", &fs.root, 0);
+    }
+    return shown;
+}
+
+static int show_groups(const image_t *m) {
+    int shown = 0;
+    kam_u32 i;
+    for (i = 0; i < pvs.count; i++)
+        shown += show_group(m, i);
+    return shown;
+}
+
+static void put32(kam_u8 *p, kam_u32 v) {
+    int i;
+    for (i = 0; i < 4; i++)
+        p[i] = (kam_u8)(v >> i * 8);
+}
+
+/* A character of the text, which goes round in its area. */
+static kam_u8 *text_at(const image_t *m, const kam_pv_t *pv, kam_u64 n) {
+    kam_u64 at = pv->text + n;
+    if (at >= pv->area_bytes)
+        at -= pv->area_bytes - 512;
+    return m->data + pv->start * 512 + pv->area + at;
+}
+
+static void sign_text(const image_t *m, const kam_pv_t *pv) {
+    kam_u8 *head = m->data + pv->start * 512 + pv->area;
+    kam_u32 crc = KAM_LVM_CRC_START;
+    kam_u64 i;
+    for (i = 0; i < pv->text_bytes; i++)
+        crc = kam_lvm_crc(crc, text_at(m, pv, i), 1);
+    put32(head + 56, crc);
+    put32(head, kam_lvm_crc(KAM_LVM_CRC_START, head + 4, 508));
+}
+
+/* One byte of the text, or of the header of the area. */
+static void damage_text(const image_t *m, const kam_pv_t *pv) {
+    static const char chars[] = "0123456789{}[]=\"#, \n";
+    if (random64() % 8 == 0)
+        m->data[pv->start * 512 + pv->area + 24 + random64() % 40] =
+            (kam_u8)random64();
+    else
+        *text_at(m, pv, random64() % pv->text_bytes) =
+            (kam_u8)chars[random64() % (sizeof(chars) - 1)];
+}
+
+static void fuzz_lvm(image_t *m, long runs) {
+    kam_u8 *healthy = malloc((size_t)m->sectors * 512);
+    kam_pvs_t known;
+    long r, seen = 0;
+    if (!healthy)
+        die("out of memory");
+    memcpy(healthy, m->data, (size_t)m->sectors * 512);
+    find_pvs(m);
+    known = pvs;
+    quiet = 1;
+    for (r = 0; r < runs; r++) {
+        kam_u32 i;
+        int n = 1 + (int)(random64() % 4);
+        for (i = 0; i < known.count; i++) {
+            const kam_pv_t *pv = &known.pv[i];
+            int k;
+            for (k = 0; k < n; k++)
+                damage_text(m, pv);
+            sign_text(m, pv);
+        }
+        budget = 100;
+        find_pvs(m);
+        seen += show_groups(m);
+        for (i = 0; i < known.count; i++) {
+            kam_u64 at = known.pv[i].start * 512 + known.pv[i].area;
+            memcpy(m->data + at, healthy + at, known.pv[i].area_bytes);
+        }
+    }
+    printf("lvmfuzz: %ld runs, %ld volumes\n", runs, seen);
+    free(healthy);
+}
+
+static int run_lvm(image_t *m, int argc, char **argv) {
+    if (argc == 5) {
+        seed = strtoull(argv[3], NULL, 0) | 1;
+        fuzz_lvm(m, strtol(argv[4], NULL, 0));
+        return 0;
+    }
+    find_pvs(m);
+    printf("physical volumes %u\n", pvs.count);
+    return show_groups(m) == 0;
+}
+
 static image_t load(const char *path) {
     image_t m;
     long size = 0;
@@ -268,32 +403,42 @@ static image_t load(const char *path) {
     return m;
 }
 
-int main(int argc, char **argv) {
-    image_t m;
+static int run_volume(image_t *m, int argc, char **argv) {
     kam_fs_status_t s;
-    if (argc < 2)
-        die("usage: fscheck IMAGE [find PATH | where PATH | fuzz SEED RUNS]");
-    m = load(argv[1]);
-    if (argc == 5 && strcmp(argv[2], "fuzz") == 0) {
-        seed = strtoull(argv[3], NULL, 0) | 1;
-        fuzz(&m, strtol(argv[4], NULL, 0));
-        free(m.data);
-        return 0;
-    }
-    kam_blk_init(&blk, image_read, &m, 0, m.sectors);
+    kam_blk_init(&blk, image_read, m, 0, m->sectors);
     s = kam_fs_mount(&fs, &blk);
     if (s != KAM_FS_OK) {
         printf("mount %d\n", (int)s);
-        free(m.data);
         return 1;
     }
     printf("mount %s uuid=%s label=%s\n", fs.type, fs.uuid, fs.label);
     if (argc == 4 && strcmp(argv[2], "find") == 0)
         find(argv[3]);
     else if (argc == 4 && strcmp(argv[2], "where") == 0)
-        where(&m, argv[3]);
+        where(m, argv[3]);
     else
         walk("", &fs.root, 0);
-    free(m.data);
     return 0;
+}
+
+int main(int argc, char **argv) {
+    image_t m;
+    int s;
+    if (argc < 2)
+        die("usage: fscheck IMAGE [find PATH | where PATH | fuzz SEED RUNS]");
+    m = load(argv[1]);
+    if (argc > 2 && strncmp(argv[2], "lvm", 3) == 0) {
+        int failed = run_lvm(&m, argc, argv);
+        free(m.data);
+        return failed;
+    }
+    if (argc == 5 && strcmp(argv[2], "fuzz") == 0) {
+        seed = strtoull(argv[3], NULL, 0) | 1;
+        fuzz(&m, strtol(argv[4], NULL, 0));
+        free(m.data);
+        return 0;
+    }
+    s = run_volume(&m, argc, argv);
+    free(m.data);
+    return s;
 }

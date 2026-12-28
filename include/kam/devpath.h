@@ -70,8 +70,8 @@ static inline kam_usize kam_devpath_disk(const kam_u8 *p) {
 }
 
 /* What tells a volume apart and stays when the disk moves to another port:
- * the node of its partition, with the signature of the disk. Without a
- * signature it is the whole path. */
+ * the node of its partition, with the signature of the disk, and what is
+ * behind it. Without a signature it is the whole path. */
 static inline const kam_u8 *kam_devpath_volume(const kam_u8 *p,
                                                kam_usize *n) {
     kam_usize len = kam_devpath_len(p), off = kam_devpath_disk(p);
@@ -79,7 +79,7 @@ static inline const kam_u8 *kam_devpath_volume(const kam_u8 *p,
     if (off >= len || p[off + 1] != 1 || p[off + 2] != 42 || p[off + 3] != 0 ||
         p[off + 41] == 0)
         return p;
-    *n = 42;
+    *n = len - off;
     return p + off;
 }
 

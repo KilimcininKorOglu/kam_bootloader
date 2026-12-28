@@ -119,7 +119,7 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	$(CC_AA64) $(CFLAGS) $< -o $@
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
-                config entries menu sha256 fsdriver fs blk part ext xfs fat \
+                config entries menu sha256 fsdriver fs blk part lvm ext xfs fat \
                 findbls bls version pe edit recovery state remember mem \
                 theme bmp paint
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
@@ -742,7 +742,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
-               entries menu sha256 fs blk part ext xfs fat findbls bls version \
+               entries menu sha256 fs blk part lvm ext xfs fat findbls bls version \
                edit recovery state remember mem theme)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 

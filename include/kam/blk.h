@@ -14,8 +14,13 @@
 typedef int (*kam_disk_read_fn)(void *ctx, kam_u64 lba, kam_u32 count,
                                 kam_u8 *buf);
 
+/* Change a sector number of a device that lies on another one into the number
+ * on the disk below, for a write in place. 0 = ok. */
+typedef int (*kam_disk_place_fn)(void *ctx, kam_u64 *lba);
+
 typedef struct kam_blk {
     kam_disk_read_fn read;
+    kam_disk_place_fn place; /* 0 = the numbers are those of the disk */
     void *ctx;
     kam_u64 start; /* first sector on the disk */
     kam_u64 bytes; /* size, a multiple of the sector size */

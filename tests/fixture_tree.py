@@ -5,10 +5,12 @@ Linux writes this tree to the images (tests/mkfixtures.py), and the tests
 write it to a directory of the host to know what has to be there. So the
 content must be the same on every machine. It also has to pack well: the
 images are in the repository.
-Usage: fixture_tree.py DIRECTORY full|small|boot
+Usage: fixture_tree.py DIRECTORY full|small|boot|lv
+       fixture_tree.py PARTITION wraps
 """
 import os
 import random
+import struct
 import sys
 from typing import Dict
 
@@ -111,7 +113,24 @@ def make_boot(root: str) -> None:
     os.symlink('/boot/initrd.img-6.12.1', os.path.join(root, 'initrd.img'))
 
 
-TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot}
+def make_lv(root: str) -> None:
+    # No two sectors are the same, so a wrong order shows.
+    write(root, 'vmlinuz', b''.join(b'%07d\n' % i for i in range(187500)))
+    write(root, 'boot/one', b'x')
+
+
+def wraps(device: str) -> bool:
+    """The text of an LVM group goes over the end of its area."""
+    with open(device, 'rb') as f:
+        f.seek(4096 + 32)
+        area, at, size = struct.unpack('<QQQ', f.read(24))
+    return bool(at + size > area)
+
+
+TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot,
+         'lv': make_lv}
 
 if __name__ == '__main__':
+    if sys.argv[2] == 'wraps':
+        sys.exit(not wraps(sys.argv[1]))
     TREES[sys.argv[2]](sys.argv[1])

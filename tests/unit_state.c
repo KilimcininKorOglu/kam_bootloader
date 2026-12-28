@@ -264,7 +264,7 @@ static void make_path(kam_u8 *p, kam_u8 pci, kam_u8 type, kam_u8 sig_type) {
 }
 
 static void test_volume(void) {
-    kam_u8 a[52], b[52];
+    kam_u8 a[60] = {0}, b[60] = {0};
     kam_usize n = 0, m = 0;
     const kam_u8 *va, *vb;
     make_path(a, 1, 1, 2);
@@ -272,6 +272,18 @@ static void test_volume(void) {
     va = kam_devpath_volume(a, &n);
     vb = kam_devpath_volume(b, &m);
     CHECK(n == 42 && m == 42 && memcmp(va, vb, n) == 0);
+    /* Two logical volumes on one partition are not the same. */
+    a[48] = b[48] = 4;
+    a[49] = b[49] = 3;
+    a[50] = b[50] = 8;
+    a[51] = b[51] = 0;
+    a[52] = 1;
+    b[52] = 2;
+    a[56] = b[56] = 0x7F;
+    a[57] = b[57] = 0xFF;
+    va = kam_devpath_volume(a, &n);
+    vb = kam_devpath_volume(b, &m);
+    CHECK(n == 50 && m == 50 && memcmp(va, vb, n) != 0);
     make_path(a, 1, 1, 0); /* no signature: the disk counts too */
     CHECK(kam_devpath_volume(a, &n) == a && n == 48);
     make_path(a, 1, 2, 2);

@@ -2,7 +2,9 @@
 
 #include "kam/fsdriver.h"
 #include "kam/entries.h" /* kam_strlen16 */
+#include "kam/devpath.h"
 #include "kam/fs.h"
+#include "kam/lvm.h"
 #include "kam/part.h"
 
 #define KAM_DRV_CHUNK 0x4000u /* sectors in one firmware call: 8MB */
@@ -10,6 +12,13 @@
 #define KAM_INFO_HEAD 80u     /* EFI_FILE_INFO before the name */
 #define KAM_FILE_READ_ONLY 0x01u
 #define KAM_FILE_DIRECTORY 0x10u
+#define KAM_LV_NODE (20u + KAM_LVM_ID) /* device path node, bytes */
+
+typedef struct kam_drv_disk {
+    kam_handle_t dev;
+    kam_disk_io_t *io;
+    kam_u32 media;
+} kam_drv_disk_t;
 
 /* The protocol comes first: the firmware hands its pointer back. */
 typedef struct kam_volume {
@@ -17,8 +26,9 @@ typedef struct kam_volume {
     struct kam_volume *next;
     kam_boot_services_t *bs;
     kam_handle_t dev;
-    kam_disk_io_t *io;
-    kam_u32 media;
+    kam_u8 *devpath; /* of a logical volume, which has its own handle */
+    kam_drv_disk_t disk;
+    kam_lv_t lv;
     kam_blk_t blk;
     kam_fs_t fs;
     kam_dirent_t item; /* directory listing */
@@ -34,6 +44,8 @@ typedef struct kam_file {
 } kam_file_t;
 
 static kam_volume_t *kam_volumes;
+static kam_pvs_t kam_pvs;
+static kam_drv_disk_t kam_pv_disks[KAM_PVS_MAX];
 
 static kam_status_t kam_drv_status(kam_fs_status_t s) {
     switch (s) {
@@ -50,10 +62,10 @@ static kam_status_t kam_drv_status(kam_fs_status_t s) {
 
 /* DiskIo takes byte addresses, so the sector size of the disk is free. */
 static int kam_drv_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
-    const kam_volume_t *v = (const kam_volume_t *)ctx;
+    const kam_drv_disk_t *d = (const kam_drv_disk_t *)ctx;
     while (count > 0) {
         kam_u32 now = count > KAM_DRV_CHUNK ? KAM_DRV_CHUNK : count;
-        if (KAM_EFI_ERROR(v->io->read_disk(v->io, v->media, lba * KAM_SECTOR,
+        if (KAM_EFI_ERROR(d->io->read_disk(d->io, d->media, lba * KAM_SECTOR,
                                            (kam_usize)now * KAM_SECTOR, buf)))
             return 1;
         buf += (kam_usize)now * KAM_SECTOR;
@@ -292,15 +304,15 @@ static int kam_has_partitions(kam_volume_t *v) {
     return kam_parts_open(&parts, &v->blk) && kam_parts_next(&parts, &p);
 }
 
-/* Read the file system of dev into v. 1 = KAM can read it. */
-static int kam_mount_dev(kam_boot_services_t *bs, kam_handle_t dev,
+/* v->blk = dev. 0 = it is no disk, or one with partitions. */
+static int kam_open_dev(kam_boot_services_t *bs, kam_handle_t dev,
                          kam_volume_t *v) {
     kam_block_io_t *bio = 0;
     const kam_block_media_t *m;
     if (KAM_EFI_ERROR(
             bs->handle_proto(dev, &KAM_GUID_BLOCK_IO, (void **)&bio)) ||
         KAM_EFI_ERROR(
-            bs->handle_proto(dev, &KAM_GUID_DISK_IO, (void **)&v->io)))
+            bs->handle_proto(dev, &KAM_GUID_DISK_IO, (void **)&v->disk.io)))
         return 0;
     m = bio->media;
     if (!m->present || m->block_size < KAM_SECTOR ||
@@ -309,12 +321,19 @@ static int kam_mount_dev(kam_boot_services_t *bs, kam_handle_t dev,
         return 0;
     v->bs = bs;
     v->dev = dev;
-    v->media = m->id;
-    kam_blk_init(&v->blk, kam_drv_read, v, 0,
+    v->devpath = 0;
+    v->disk.dev = dev;
+    v->disk.media = m->id;
+    kam_blk_init(&v->blk, kam_drv_read, &v->disk, 0,
                  (m->last_block + 1) * (m->block_size / KAM_SECTOR));
-    if (!m->logical_partition && kam_has_partitions(v))
-        return 0;
-    return kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK;
+    return m->logical_partition || !kam_has_partitions(v);
+}
+
+/* Read the file system of dev into v. 1 = KAM can read it. */
+static int kam_mount_dev(kam_boot_services_t *bs, kam_handle_t dev,
+                         kam_volume_t *v) {
+    return kam_open_dev(bs, dev, v) &&
+           kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK;
 }
 
 static int kam_has_fs(kam_boot_services_t *bs, kam_handle_t dev) {
@@ -350,6 +369,90 @@ static void kam_connect_disks(kam_boot_services_t *bs) {
     bs->free_pool(devs);
 }
 
+/* A disk without a file system may belong to logical volumes. */
+static void kam_add_pv(kam_volume_t *v) {
+    kam_u32 n = kam_pvs.count;
+    if (kam_pv_add(&kam_pvs, &v->blk)) {
+        kam_pv_disks[n] = v->disk;
+        kam_pvs.pv[n].ctx = &kam_pv_disks[n];
+    }
+}
+
+/* The path of a logical volume: the disk where it starts, then its own ID.
+ * LoadImage finds the volume by it, and the scan sees which disk it is on. */
+static int kam_lv_path(kam_volume_t *v) {
+    static const kam_u8 node[20] = {
+        4,    3,    KAM_LV_NODE, 0, /* media, vendor-defined */
+        0x4B, 0x41, 0x4D, 0x4C, 0x56, 0x4D, 0x4E, 0x4F,
+        0x9C, 0x41, 0x7E, 0x02, 0x5D, 0x3B, 0xA6, 0x18};
+    static const kam_u8 end[4] = {0x7F, 0xFF, 4, 0};
+    const kam_drv_disk_t *d = &kam_pv_disks[v->lv.seg[0].pv[0]];
+    void *base = 0;
+    kam_usize n, i;
+    if (KAM_EFI_ERROR(v->bs->handle_proto(d->dev, &KAM_GUID_DEVPATH, &base)) ||
+        !base)
+        return 0;
+    n = kam_devpath_len((const kam_u8 *)base);
+    if (n == 0 || KAM_EFI_ERROR(v->bs->alloc_pool(
+                      KAM_EFI_LOADER_DATA, n + KAM_LV_NODE + sizeof(end),
+                      (void **)&v->devpath)))
+        return 0;
+    for (i = 0; i < n; i++)
+        v->devpath[i] = ((const kam_u8 *)base)[i];
+    for (i = 0; i < sizeof(node); i++)
+        v->devpath[n + i] = node[i];
+    for (i = 0; i < KAM_LVM_ID; i++)
+        v->devpath[n + sizeof(node) + i] = (kam_u8)v->lv.id[i];
+    for (i = 0; i < sizeof(end); i++)
+        v->devpath[n + KAM_LV_NODE + i] = end[i];
+    return 1;
+}
+
+static int kam_publish_lv(kam_volume_t *v) {
+    v->dev = 0;
+    if (!kam_lv_path(v))
+        return 0;
+    if (!KAM_EFI_ERROR(v->bs->install_proto(&v->dev, &KAM_GUID_DEVPATH, 0,
+                                            v->devpath))) {
+        if (kam_publish(v))
+            return 1;
+        v->bs->uninstall_proto(v->dev, &KAM_GUID_DEVPATH, v->devpath);
+    }
+    v->bs->free_pool(v->devpath);
+    return 0;
+}
+
+/* The logical volumes of a group. */
+static void kam_add_lvs(kam_boot_services_t *bs, kam_u32 pv) {
+    kam_volume_t *v = 0;
+    kam_lv_status_t s = KAM_LV_OK;
+    kam_u32 i;
+    for (i = 0; s != KAM_LV_END; i++) {
+        if (!v && KAM_EFI_ERROR(bs->alloc_pool(KAM_EFI_LOADER_DATA, sizeof(*v),
+                                               (void **)&v)))
+            return;
+        s = kam_lv_get(&kam_pvs, pv, i, &v->blk, &v->lv);
+        if (s != KAM_LV_OK)
+            continue;
+        v->bs = bs;
+        kam_lv_blk(&v->blk, &v->lv);
+        if (kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK && kam_publish_lv(v))
+            v = 0;
+    }
+    bs->free_pool(v);
+}
+
+/* 1 = v belongs to the firmware's list now. */
+static int kam_add_dev(kam_boot_services_t *bs, kam_handle_t dev,
+                       kam_volume_t *v) {
+    if (!kam_open_dev(bs, dev, v))
+        return 0;
+    if (kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK)
+        return kam_publish(v);
+    kam_add_pv(v);
+    return 0;
+}
+
 void kam_fsdrv_install(kam_boot_services_t *bs) {
     kam_handle_t *devs = 0;
     kam_volume_t *v = 0; /* a volume that no device took yet */
@@ -364,21 +467,27 @@ void kam_fsdrv_install(kam_boot_services_t *bs) {
         if (!v && KAM_EFI_ERROR(bs->alloc_pool(KAM_EFI_LOADER_DATA, sizeof(*v),
                                                (void **)&v)))
             break;
-        if (kam_mount_dev(bs, devs[i], v) && kam_publish(v))
+        if (kam_add_dev(bs, devs[i], v))
             v = 0;
     }
     if (v)
         bs->free_pool(v);
     bs->free_pool(devs);
+    for (i = 0; i < kam_pvs.count; i++)
+        kam_add_lvs(bs, (kam_u32)i);
 }
 
 void kam_fsdrv_remove(kam_boot_services_t *bs) {
     while (kam_volumes) {
         kam_volume_t *v = kam_volumes;
         kam_volumes = v->next;
-        if (!KAM_EFI_ERROR(bs->uninstall_proto(v->dev, &KAM_GUID_SIMPLE_FS,
-                                               &v->proto)))
-            bs->free_pool(v);
+        if (KAM_EFI_ERROR(bs->uninstall_proto(v->dev, &KAM_GUID_SIMPLE_FS,
+                                              &v->proto)))
+            continue;
+        if (v->devpath && !KAM_EFI_ERROR(bs->uninstall_proto(
+                           v->dev, &KAM_GUID_DEVPATH, v->devpath)))
+            bs->free_pool(v->devpath);
+        bs->free_pool(v);
     }
 }
 
@@ -389,12 +498,24 @@ int kam_fsdrv_owns(kam_boot_services_t *bs, kam_handle_t dev) {
            fs->open_volume == kam_v_open;
 }
 
+/* The volume of this driver with that name. */
+static kam_handle_t kam_find_own(const char *want) {
+    const kam_volume_t *v;
+    for (v = kam_volumes; v; v = v->next) {
+        if (kam_fs_is(&v->fs, want))
+            return v->dev;
+    }
+    return 0;
+}
+
 /* FAT volumes have the firmware's driver, which does not tell their UUID:
  * read each file system here. */
 kam_handle_t kam_fsdrv_find(kam_boot_services_t *bs, const char *want) {
-    kam_handle_t *devs = 0, hit = 0;
+    kam_handle_t *devs = 0, hit = kam_find_own(want);
     kam_volume_t *v = 0;
     kam_usize n = 0, i;
+    if (hit)
+        return hit;
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL, &KAM_GUID_SIMPLE_FS,
                                           0, &n, &devs)))
         return 0;

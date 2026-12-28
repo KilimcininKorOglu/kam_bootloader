@@ -435,6 +435,90 @@ class XfsTest(FixtureTest):
         self.fuzz(self.check('xfs-small4', 'small', self.FIRST))
 
 
+
+class LvmTest(FixtureTest):
+    """Volumes of one group on two partitions of a disk."""
+    # first, between, a.b-c_d+e (striped), mirror, spread
+    IDS = [f'0000000{n}-ac30-424a-9c4b-faec4434d234' for n in range(1, 6)]
+
+    def volumes(self, img: str) -> Dict[str, List[str]]:
+        """The first line and the files of each volume, by its UUID."""
+        r = fscheck(img, 'lvm')
+        self.assertEqual(r.stderr, '')
+        found: Dict[str, List[str]] = {}
+        lines: List[str] = []
+        for line in r.stdout.splitlines()[1:]:
+            if line.startswith('mount '):
+                lines = found.setdefault(line.split('uuid=')[1][:36], [])
+            if line != 'skipped':
+                lines.append(line)
+        return found
+
+    def intact(self, lines: List[str]) -> None:
+        files = [x for x in lines[1:] if not x.startswith('sector ') and
+                 x != 'D /lost+found']
+        self.assertEqual(sorted(files), expected(self.trees['lv']))
+
+    def test_volumes(self) -> None:
+        img = self.image('lvm')
+        self.assertTrue(self.wraps(img))
+        found = self.volumes(img)
+        self.assertEqual(sorted(found), [self.IDS[i] for i in (0, 1, 2, 4)])
+        for lines in found.values():
+            self.intact(lines)
+        self.assertIn('segments=2', found[self.IDS[0]][0])
+        self.assertIn('segments=2', found[self.IDS[4]][0])
+
+    @staticmethod
+    def start(img: str, part: int) -> int:
+        with open(img, 'rb') as f:
+            f.seek(446 + 16 * part + 8)
+            return int.from_bytes(f.read(4), 'little') * 512
+
+    def wraps(self, img: str) -> bool:
+        with open(img, 'rb') as f:
+            f.seek(self.start(img, 0) + 4096 + 32)
+            area, at, size = (int.from_bytes(f.read(8), 'little')
+                              for _ in range(3))
+        return bool(at + size > area)
+
+    def test_write_in_place(self) -> None:
+        """The sector of the drive with the first bytes of a file."""
+        img = self.image('lvm')
+        with open(os.path.join(self.trees['lv'], 'vmlinuz'), 'rb') as f:
+            want = f.read(512)
+        for lines in self.volumes(img).values():
+            sector = int(lines[1].split()[1])
+            with open(img, 'rb') as f:
+                f.seek(sector * 512)
+                self.assertEqual(f.read(512), want)
+
+    def test_missing_disk(self) -> None:
+        """Only what lies on the first partition alone is left."""
+        img = self.image('lvm')
+        with open(img, 'r+b') as f:
+            f.seek(446 + 16)
+            f.write(bytes(16))
+        found = self.volumes(img)
+        self.assertEqual(sorted(found), self.IDS[:2])
+        for lines in found.values():
+            self.intact(lines)
+
+    def test_torn_text(self) -> None:
+        """A text with a wrong checksum does not count. The other disk has
+        the same one."""
+        img = self.image('lvm')
+        with open(img, 'r+b') as f:
+            f.seek(self.start(img, 0) + 4096 + 600)
+            f.write(b'}')
+        self.assertEqual(len(self.volumes(img)), 4)
+
+    def test_damaged(self) -> None:
+        r = fscheck(self.image('lvm'), 'lvmfuzz', '1', str(FUZZ_RUNS))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
+        self.assertNotIn(' 0 volumes', r.stdout)
+
+
 if __name__ == '__main__':
     FSCHECK, MKE2FS = sys.argv[1:3]
     unittest.main(argv=sys.argv[:1])

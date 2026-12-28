@@ -18,6 +18,7 @@
 #include "kam/elf.h"
 #include "kam/fs.h"
 #include "kam/menu.h"
+#include "kam/lvm.h"
 #include "kam/part.h"
 #include "kam/password.h"
 #include "kam/state.h"
@@ -93,15 +94,78 @@ static void kam_print_e820(const kam_memmap_t *map) {
 typedef struct kam_vol {
     kam_blk_t blk;
     kam_fs_t fs;
+    kam_lv_t lv;
+    kam_u32 number; /* on the drive, from 1 on */
 } kam_vol_t;
 
 static kam_blk_t kam_whole;  /* the drive, for its partition table */
 static kam_vol_t kam_own;    /* KAM.INI is here */
 static kam_vol_t kam_picked; /* the volume an entry names */
+static kam_pvs_t kam_pvs;    /* partitions with logical volumes */
 
 static int kam_mount(kam_vol_t *v, kam_u64 start, kam_u64 sectors) {
     kam_blk_init(&v->blk, kam_disk_read, &kam_disk, start, sectors);
     return kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK;
+}
+
+/* All volumes of the drive: the partitions, then the logical volumes. */
+typedef struct kam_vols {
+    kam_parts_t parts;
+    int in_parts;
+    kam_u32 number;
+    kam_u32 pv, lv;
+} kam_vols_t;
+
+static int kam_vols_open(kam_vols_t *w) {
+    w->in_parts = 1;
+    w->number = 0;
+    w->pv = w->lv = 0;
+    return kam_disk.ratio == 1 && kam_parts_open(&w->parts, &kam_whole);
+}
+
+static int kam_next_lv(kam_vols_t *w, kam_vol_t *v) {
+    while (w->pv < kam_pvs.count) {
+        kam_lv_status_t s =
+            kam_lv_get(&kam_pvs, w->pv, w->lv++, &v->blk, &v->lv);
+        if (s == KAM_LV_END) {
+            w->pv++;
+            w->lv = 0;
+            continue;
+        }
+        v->number = ++w->number;
+        if (s != KAM_LV_OK)
+            continue;
+        kam_lv_blk(&v->blk, &v->lv);
+        if (kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK)
+            return 1;
+    }
+    return 0;
+}
+
+/* The next volume that KAM can read. 0 = no more. */
+static int kam_vols_next(kam_vols_t *w, kam_vol_t *v) {
+    kam_part_t p;
+    while (w->in_parts) {
+        w->in_parts = kam_parts_next(&w->parts, &p);
+        if (!w->in_parts)
+            break;
+        v->number = ++w->number;
+        if (kam_mount(v, p.start, p.count))
+            return 1;
+    }
+    return kam_next_lv(w, v);
+}
+
+static void kam_find_pvs(void) {
+    kam_parts_t parts;
+    kam_part_t p;
+    if (kam_disk.ratio != 1 || !kam_parts_open(&parts, &kam_whole))
+        return;
+    while (kam_parts_next(&parts, &p)) {
+        kam_blk_init(&kam_picked.blk, kam_disk_read, &kam_disk, p.start,
+                     p.count);
+        kam_pv_add(&kam_pvs, &kam_picked.blk);
+    }
 }
 
 /* A directory that cannot be read counts too: its KAM.INI may hold a
@@ -129,31 +193,28 @@ static kam_fs_status_t kam_find_ini(kam_node_t *f) {
     return s;
 }
 
-/* The partition with this UUID or label. */
+/* The volume with this UUID or label. */
 static int kam_mount_named(kam_vol_t *v, const char *name) {
-    kam_parts_t parts;
-    kam_part_t p;
-    if (kam_disk.ratio != 1 || !kam_parts_open(&parts, &kam_whole))
+    kam_vols_t w;
+    if (!kam_vols_open(&w))
         return 0;
-    while (kam_parts_next(&parts, &p)) {
-        if (kam_mount(v, p.start, p.count) && kam_fs_is(&v->fs, name))
+    while (kam_vols_next(&w, v)) {
+        if (kam_fs_is(&v->fs, name))
             return 1;
     }
     return 0;
 }
 
-/* The first partition with a directory of KAM, else the first one that KAM
- * can read. */
+/* The first volume with a directory of KAM, else the first one that KAM can
+ * read. */
 static int kam_mount_disk(void) {
-    kam_parts_t parts;
-    kam_part_t p;
+    kam_vols_t w;
     int any;
     for (any = 0; any < 2; any++) {
-        if (!kam_parts_open(&parts, &kam_whole))
+        if (!kam_vols_open(&w))
             return 0;
-        while (kam_parts_next(&parts, &p)) {
-            if (kam_mount(&kam_own, p.start, p.count) &&
-                (any || kam_has_config()))
+        while (kam_vols_next(&w, &kam_own)) {
+            if (any || kam_has_config())
                 return 1;
         }
     }
@@ -187,6 +248,7 @@ static void kam_open_volume(const kam_handoff_t *hand) {
     if (kam_disk_open(&kam_disk, hand->call, hand->drive))
         kam_halt("KAM: the BIOS cannot read the boot drive, halting\n");
     kam_blk_init(&kam_whole, kam_disk_read, &kam_disk, 0, kam_disk.sectors);
+    kam_find_pvs();
     if (hand->config_volume[0]) {
         if (!kam_mount_named(&kam_own, hand->config_volume))
             kam_halt("KAM: the volume with KAM.INI is missing, halting\n");
@@ -229,12 +291,11 @@ static void kam_load_config(void) {
     kam_putc('\n');
 }
 
-/* The Linux entries of a partition other than our own. */
-static void kam_add_part(const kam_part_t *p, kam_u32 *vol) {
+/* The Linux entries of kam_picked, a volume other than our own. */
+static void kam_add_vol(kam_u32 *vol) {
     const char *uuid = kam_picked.fs.uuid;
     kam_usize n = 0;
-    if (p->start == kam_own.blk.start ||
-        !kam_mount(&kam_picked, p->start, p->count) || uuid[0] == 0)
+    if (kam_picked.number == kam_own.number || uuid[0] == 0)
         return;
     while (uuid[n])
         n++;
@@ -243,16 +304,15 @@ static void kam_add_part(const kam_part_t *p, kam_u32 *vol) {
         kam_bios_bls(&kam_picked.fs, uuid, ++*vol, &kam_cfg.list);
 }
 
-/* The entries that Linux systems write, from every partition. */
+/* The entries that Linux systems write, from every volume. */
 static void kam_add_bls(void) {
     kam_usize first = kam_cfg.list.count;
-    kam_parts_t parts;
-    kam_part_t p;
+    kam_vols_t w;
     kam_u32 vol = 0;
     kam_bios_bls(&kam_own.fs, "", 0, &kam_cfg.list);
-    if (kam_disk.ratio == 1 && kam_parts_open(&parts, &kam_whole)) {
-        while (kam_parts_next(&parts, &p))
-            kam_add_part(&p, &vol);
+    if (kam_vols_open(&w)) {
+        while (kam_vols_next(&w, &kam_picked))
+            kam_add_vol(&vol);
     }
     kam_bls_sort(&kam_cfg.list, first);
 }

@@ -212,6 +212,8 @@ kam_fs_status_t kam_fs_where(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
     if (byte % KAM_SECTOR != 0 || byte >= fs->blk->bytes)
         return KAM_FS_BROKEN;
     *lba = fs->blk->start + byte / KAM_SECTOR;
+    if (fs->blk->place && fs->blk->place(fs->blk->ctx, lba))
+        return KAM_FS_UNSUPPORTED;
     return KAM_FS_OK;
 }
 

@@ -8,6 +8,7 @@ void kam_blk_init(kam_blk_t *b, kam_disk_read_fn read, void *ctx,
                   kam_u64 start, kam_u64 sectors) {
     kam_u32 i;
     b->read = read;
+    b->place = 0;
     b->ctx = ctx;
     b->start = start;
     b->bytes = sectors * KAM_SECTOR;

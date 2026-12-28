@@ -155,7 +155,7 @@ test-bios-home: $(BIOS_PARTS) $(BUILD)/ext_bioshome.img \
 # --- The other file systems, on images that Linux wrote (tests/mkfixtures.py).
 # UEFI: a Linux system with /vmlinuz and /initrd.img as links into /boot.
 # BIOS: the only \KAM is on that volume too, with a password.
-FS_BOOTS := xfs
+FS_BOOTS := xfs lvm
 FS_UUID := 5c26993a-ac30-424a-9c4b-faec4434d234
 
 $(BUILD)/testcfg-fs.ini:
