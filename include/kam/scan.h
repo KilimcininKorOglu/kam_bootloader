@@ -11,6 +11,7 @@
 #define KAM_SCAN_DEPTH 4
 #define KAM_PATH_CHARS 96u
 #define KAM_LABEL_CHARS 64u
+#define KAM_CMDLINE_CHARS 512u
 
 typedef enum kam_entry_kind {
     KAM_ENTRY_ELF,
@@ -24,7 +25,7 @@ typedef struct kam_entry {
     kam_char16 path[KAM_PATH_CHARS];
     char label[KAM_LABEL_CHARS];
     kam_char16 initrd[KAM_PATH_CHARS];
-    char cmdline[128];
+    char cmdline[KAM_CMDLINE_CHARS];
     kam_handle_t dev; /* volume device handle, 0 = our own volume */
     kam_u32 vol;      /* volume tag for display (0 = ours first) */
 } kam_entry_t;

@@ -325,6 +325,7 @@ static int kam_password_ok(const char *pw, kam_usize len) {
     for (i = 0; i < len; i++)
         salted[n++] = (kam_u8)pw[i];
     kam_sha256_once(salted, n, digest);
+    kam_wipe(salted, sizeof(salted));
     return kam_ct_eq(digest, kam_cfg.pw_hash, 32);
 }
 
@@ -340,11 +341,12 @@ static void kam_password_gate(kam_system_table_t *st) {
     }
     for (tries = 0; tries < KAM_PW_TRIES; tries++) {
         char pw[KAM_PW_CHARS];
-        kam_usize len;
+        int ok;
         kam_log("Password: ");
-        len = kam_read_password(st, pw);
+        ok = kam_password_ok(pw, kam_read_password(st, pw));
+        kam_wipe(pw, sizeof(pw));
         kam_log("\n");
-        if (kam_password_ok(pw, len))
+        if (ok)
             return;
         kam_log("KAM: wrong password\n");
     }
@@ -716,17 +718,35 @@ static void kam_win_probe(kam_file_proto_t *root) {
 
 /* ---------------- entry list ---------------- */
 
-/* Static config first: KAM/KAM.INI. Missing file = dynamic only. */
+static void kam_halt(const char *why) {
+    kam_log(why);
+    kam_log("KAM: halted, fix KAM.INI from another system.\n");
+    kam_raw_halt();
+}
+
+/* Static config first: KAM/KAM.INI. Missing file = dynamic only. A file
+ * that exists but cannot be used may hold a password, so the boot stops
+ * instead of going on without it. */
 static void kam_load_config(kam_ctx_t *c) {
     kam_u8 *buf = 0;
     kam_usize size = 0;
+    kam_status_t s = kam_read_file(c, KAM_INI_PATH, &buf, &size);
     kam_config_parse(0, 0, &kam_cfg);
-    if (KAM_EFI_ERROR(kam_read_file(c, KAM_INI_PATH, &buf, &size)) ||
-        size > KAM_CONFIG_MAX)
+    if (s == KAM_EFI_NOT_FOUND)
         return;
+    if (KAM_EFI_ERROR(s)) {
+        kam_log_status("KAM: KAM.INI", s);
+        kam_halt("KAM: config unusable\n");
+    }
+    if (size > KAM_CONFIG_MAX)
+        kam_halt("KAM: KAM.INI is larger than 8192 bytes\n");
     kam_config_parse(buf, size, &kam_cfg);
+    if (kam_cfg.pw_error)
+        kam_halt("KAM: password setting is broken\n");
     kam_log("KAM: config entries: ");
     kam_log_u64(kam_cfg.count);
+    kam_log(", values ignored: ");
+    kam_log_u64(kam_cfg.skipped);
     kam_log("\n");
 }
 

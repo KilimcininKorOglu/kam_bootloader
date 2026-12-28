@@ -406,6 +406,22 @@ test-pwddeny-x64: $(BUILD)/esp_pwd.img
 	python3 tools/drive_boot.py $(BUILD)/test_pwddeny_x64.log 60 'access denied' 'wrong\r' 40 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_pwd.img -nographic -net none
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_pwddeny_x64.log
+
+# A password hash that lost a digit must stop the boot, not unlock it.
+$(BUILD)/testpwdbad.ini: $(BUILD)/testpwd.ini
+	sed 's/^\(password_hash .*\).$$/\1/' $< > $@
+
+$(BUILD)/esp_pwdbad.img: uefi-x64 kernel-x64 $(BUILD)/testpwdbad.ini
+	python3 tools/mkesp.py --out $@ --force --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
+	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/testpwdbad.ini:KAM/KAM.INI
+
+test-pwdbad-x64: $(BUILD)/esp_pwdbad.img
+	python3 tools/drive_boot.py $(BUILD)/test_pwdbad_x64.log 40 'password setting is broken' '1' 20 -- \
+	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_pwdbad.img -nographic -net none
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_pwdbad_x64.log
 
 test-pwd-aa64: $(BUILD)/esp_pwd_aa64.img
 	python3 tools/drive_boot.py $(BUILD)/test_pwd_aa64.log 90 'KAM-KERNEL-OK' 'kamboot\r' 55 -- \

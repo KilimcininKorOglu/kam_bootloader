@@ -145,7 +145,7 @@ static kam_status_t kam_walk(kam_file_proto_t *dir, const kam_char16 *prefix,
                                 kam_usize z;
                                 for (z = 0; z < KAM_PATH_CHARS; z++)
                                     out[*count].initrd[z] = 0;
-                                for (z = 0; z < 128; z++)
+                                for (z = 0; z < KAM_CMDLINE_CHARS; z++)
                                     out[*count].cmdline[z] = 0;
                             }
                             /* Label = basename, ASCII. */

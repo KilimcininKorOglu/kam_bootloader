@@ -236,7 +236,7 @@ static void test_config(void) {
     kam_config_parse((const kam_u8 *)ini, strlen(ini), &cfg);
     CHECK(cfg.count == 4);
     CHECK(cfg.timeout == 1 && cfg.def == 1);
-    CHECK(cfg.has_pw == 0); /* 65-char hash rejected */
+    CHECK(cfg.has_pw == 0 && cfg.pw_error == 1); /* 'v' is no hex digit */
     CHECK(cfg.entries[0].kind == KAM_ENTRY_ELF);
     CHECK(cfg.entries[1].kind == KAM_ENTRY_EFI);
     CHECK(cfg.entries[1].path[0] == (kam_char16)'\\');
@@ -259,6 +259,71 @@ static void test_config(void) {
         kam_config_parse((const kam_u8 *)"", 0, &cfg);
         CHECK(cfg.count == 0 && cfg.timeout == 5 && cfg.has_pw == 0);
     }
+}
+
+#define PW_SALT "password_salt COST164\n"
+#define PW_HASH                                                            \
+    "password_hash 9f86d081884c7d659a2feaa0c55ad015"                       \
+    "a3bf4f1b2b0b822cd15d6c15b0f00a08\n"
+
+static kam_config_t pw_cfg;
+
+static const kam_config_t *pw_parse(const char *ini, kam_usize n) {
+    kam_config_parse((const kam_u8 *)ini, n, &pw_cfg);
+    return &pw_cfg;
+}
+
+static int pw_locked(const char *ini) {
+    const kam_config_t *c = pw_parse(ini, strlen(ini));
+    return c->has_pw && !c->pw_error && strcmp(c->pw_salt, "COST164") == 0;
+}
+
+static int pw_stops(const char *ini) {
+    return pw_parse(ini, strlen(ini))->pw_error;
+}
+
+/* The owner asked for a lock: it holds wherever the lines stand, and a
+ * setting that cannot work must stop the boot instead of opening it. */
+static void test_config_password(void) {
+    CHECK(pw_locked("timeout 5\n" PW_SALT PW_HASH "[kernel]\npath \\K\n"));
+    CHECK(pw_locked("[linux]\npath \\K\n\n" PW_SALT PW_HASH)); /* README */
+    CHECK(pw_locked("[bogus]\n" PW_SALT PW_HASH));
+    CHECK(pw_locked("\xEF\xBB\xBF" PW_SALT PW_HASH)); /* UTF-8 BOM */
+    CHECK(pw_locked("password_salt COST164\r" PW_HASH)); /* CR line end */
+    CHECK(pw_locked("Password_Salt COST164\nPASSWORD_HASH "
+                    "9F86D081884C7D659A2FEAA0C55AD015"
+                    "A3BF4F1B2B0B822CD15D6C15B0F00A08"));
+
+    CHECK(pw_stops(PW_SALT "password_hash 9f86d081\n")); /* short */
+    CHECK(pw_stops(PW_SALT "password_hash\n"));
+    CHECK(pw_stops(PW_SALT)); /* hash line lost */
+    CHECK(pw_stops(PW_SALT PW_HASH "password_hash zz\n"));
+    CHECK(pw_stops("password kamboot\n")); /* no such key */
+    CHECK(pw_stops("password_hash=9f86d081\n"));
+    CHECK(pw_stops("password_salt "
+                   "0123456789012345678901234567890123456789"
+                   "0123456789012345678901234567890123456789\n" PW_HASH));
+    CHECK(pw_parse("p\0a\0s\0s\0", 8)->pw_error); /* UTF-16 */
+
+    CHECK(!pw_stops("timeout 5\n[kernel]\npath \\K\n"));
+    CHECK(pw_cfg.has_pw == 0);
+}
+
+/* A value that does not fit is dropped and counted, never cut short. */
+static void test_config_limits(void) {
+    static char ini[2048];
+    char big[600];
+    memset(big, 'a', sizeof(big) - 1);
+    big[sizeof(big) - 1] = 0;
+    snprintf(ini, sizeof(ini),
+             "timeout abc\n[bogus]\ntimeout 0\n"
+             "[linux]\npath \\K\ncmdline %s\n[iso]\npath %.95s\n",
+             big, big);
+    kam_config_parse((const kam_u8 *)ini, strlen(ini), &pw_cfg);
+    CHECK(pw_cfg.timeout == 5); /* neither "abc" nor the [bogus] line */
+    CHECK(pw_cfg.count == 1);
+    CHECK(pw_cfg.entries[0].cmdline[0] == 0);
+    CHECK(pw_cfg.skipped == 3);
 }
 
 typedef struct iso_mem {
@@ -406,6 +471,8 @@ int main(void) {
     test_elf_hostile();
     test_memmap();
     test_config();
+    test_config_password();
+    test_config_limits();
     test_iso();
     if (fails == 0)
         printf("unittest: all passed\n");

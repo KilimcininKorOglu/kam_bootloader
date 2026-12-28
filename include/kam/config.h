@@ -5,6 +5,8 @@
  *
  *   timeout 5      # seconds, 0 = boot default immediately
  *   default 1      # 1-based entry number
+ *   password_salt <text>
+ *   password_hash <64 hex>  # SHA-256(salt + password), gates booting
  *
  *   [kernel]
  *   label My Kernel
@@ -18,16 +20,18 @@
  *   label Test ISO
  *   path \KAM\TEST.ISO
  *
- *   [linux]        # direct bzImage boot
+ *   [linux]        # Linux kernel with an EFI stub
  *   label Test Linux
  *   path \KAM\VMLINUZ
  *   initrd \KAM\INITRD.IMG
  *   cmdline kam-test console=ttyS0
  *
- *   password_hash <64 hex>  # SHA-256(salt + password), gates booting
- *   password_salt <text>
+ * The password lines are valid anywhere in the file. A password setting
+ * that cannot work sets pw_error and the caller must not boot: a typing
+ * mistake must not open a machine its owner wanted locked.
  *
- * Unknown sections/keys are ignored. Entries without a path are dropped.
+ * Unknown sections/keys are ignored. Entries without a path are dropped,
+ * and so are values that do not fit (counted in skipped).
  * Callers merge config entries first, then append scan results
  * (dedupe by path). */
 
@@ -41,7 +45,9 @@ typedef struct kam_config {
     kam_usize count;
     kam_usize timeout;
     kam_usize def;
+    kam_usize skipped;
     int has_pw;
+    int pw_error;
     kam_u8 pw_hash[32];
     char pw_salt[KAM_SALT_CHARS];
 } kam_config_t;
