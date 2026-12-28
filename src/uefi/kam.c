@@ -26,6 +26,7 @@
 #endif
 
 #define KAM_MAP_REQ_MAX (1u << 20) /* 1MB sanity cap on map bytes */
+#define KAM_MAP_SPARE 8192u        /* map growth between read and exit */
 #define KAM_KERNEL_MAX 131072u     /* 128KB file cap */
 #define KAM_CONFIG_MAX 8192u
 #define KAM_PW_CHARS 64u
@@ -167,10 +168,19 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize count,
 
 /* ---------------- memory map ---------------- */
 
+/* Firmware memory map. The buffer stays allocated until the kernel runs:
+ * any allocation or free makes the map key stale. */
+typedef struct kam_fw_map {
+    kam_u8 *buf;
+    kam_usize cap;
+    kam_usize size;
+    kam_usize desc_size;
+    kam_usize key;
+} kam_fw_map_t;
+
 /* Convert firmware descriptors into the shared kernel map. */
-static void kam_store_map(const kam_u8 *buf, kam_usize size,
-                          kam_usize desc_size) {
-    kam_usize n = size / desc_size;
+static void kam_store_map(const kam_fw_map_t *m) {
+    kam_usize n = m->size / m->desc_size;
     kam_usize i;
     if (n > KAM_MEMMAP_MAX)
         n = KAM_MEMMAP_MAX;
@@ -178,7 +188,7 @@ static void kam_store_map(const kam_u8 *buf, kam_usize size,
     kam_map._pad = 0;
     for (i = 0; i < n; i++) {
         const kam_mem_desc_t *d =
-            (const kam_mem_desc_t *)(buf + i * desc_size);
+            (const kam_mem_desc_t *)(m->buf + i * m->desc_size);
         kam_map.entries[i].base = d->phys;
         kam_map.entries[i].len = d->pages * 4096u;
         kam_map.entries[i].type =
@@ -187,36 +197,33 @@ static void kam_store_map(const kam_u8 *buf, kam_usize size,
     }
 }
 
-/* Fill kam_map from GetMemoryMap. Starts with a generous pool buffer and
- * grows to the firmware-reported size on BUFFER_TOO_SMALL, so large maps
- * (many descriptors) work instead of failing on a fixed static buffer.
- * Returns the map key for ExitBootServices. */
-static kam_status_t kam_fill_map(kam_boot_services_t *bs,
-                                 kam_usize *key_out) {
-    kam_u8 *buf = 0;
-    kam_usize buf_size = 65536u;
-    kam_usize size = 0, desc_size = 0;
+/* Read the current map into the existing buffer: no allocation, so this
+ * is also legal after a failed ExitBootServices. */
+static kam_status_t kam_read_map(kam_boot_services_t *bs, kam_fw_map_t *m) {
     kam_u32 desc_ver = 0;
-    kam_status_t s = KAM_EFI_BUFFER_TOO_SMALL;
-    int tries;
-
-    for (tries = 0; tries < 3 && s == KAM_EFI_BUFFER_TOO_SMALL &&
-                    buf_size <= KAM_MAP_REQ_MAX;
-         tries++) {
-        s = bs->alloc_pool(KAM_EFI_LOADER_DATA, buf_size, (void **)&buf);
-        if (KAM_EFI_ERROR(s))
-            return s;
-        size = buf_size;
-        s = bs->get_map(&size, (kam_mem_desc_t *)buf, key_out, &desc_size,
-                        &desc_ver);
-        if (!KAM_EFI_ERROR(s) && desc_size < sizeof(kam_mem_desc_t))
-            s = KAM_EFI_DEVICE_ERROR;
-        if (!KAM_EFI_ERROR(s))
-            kam_store_map(buf, size, desc_size);
-        kam_free(bs, buf);
-        buf_size = size;
-    }
+    kam_status_t s;
+    m->size = m->cap;
+    s = bs->get_map(&m->size, (kam_mem_desc_t *)m->buf, &m->key,
+                    &m->desc_size, &desc_ver);
+    if (!KAM_EFI_ERROR(s) && m->desc_size < sizeof(kam_mem_desc_t))
+        return KAM_EFI_DEVICE_ERROR;
     return s;
+}
+
+/* Allocate a map buffer with room for the descriptors that later
+ * allocations add, then read the map. */
+static kam_status_t kam_alloc_map(kam_boot_services_t *bs, kam_fw_map_t *m) {
+    kam_status_t s;
+    m->buf = 0;
+    m->cap = 0;
+    s = kam_read_map(bs, m);
+    if (s != KAM_EFI_BUFFER_TOO_SMALL || m->size > KAM_MAP_REQ_MAX)
+        return KAM_EFI_DEVICE_ERROR;
+    m->cap = m->size + KAM_MAP_SPARE;
+    s = bs->alloc_pool(KAM_EFI_LOADER_DATA, m->cap, (void **)&m->buf);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    return kam_read_map(bs, m);
 }
 
 /* ---------------- files ---------------- */
@@ -438,30 +445,33 @@ static void kam_draw_header(kam_boot_services_t *bs) {
     }
 }
 
-/* ExitBootServices with map-key retry (the map may change under us). */
-static kam_status_t kam_exit_boot(kam_ctx_t *c, kam_usize key) {
-    kam_status_t s = KAM_EFI_SUCCESS;
+/* ExitBootServices needs the key of the current map, so GetMemoryMap is
+ * the last call before it. A timer event may still change the map in
+ * between: read it again and retry. After the first failed attempt the
+ * firmware allows nothing but these two calls. */
+static kam_status_t kam_exit_boot(kam_ctx_t *c, kam_fw_map_t *m) {
+    kam_status_t s = KAM_EFI_DEVICE_ERROR;
     int tries;
-    for (tries = 0; tries < 3; tries++) {
-        s = c->bs->exit_bs(c->image, key);
-        if (!KAM_EFI_ERROR(s))
-            return s;
-        s = kam_fill_map(c->bs, &key);
+    for (tries = 0; tries < 3 && KAM_EFI_ERROR(s); tries++) {
+        s = kam_read_map(c->bs, m);
         if (KAM_EFI_ERROR(s))
             return s;
+        s = c->bs->exit_bs(c->image, m->key);
     }
     return s;
 }
 
-/* ELF direct-boot: map, load, ExitBootServices, jump. Never returns. */
+/* ELF direct-boot: map, load, ExitBootServices, jump. Never returns once
+ * boot services are gone. */
 static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
-    kam_usize key = 0;
+    kam_fw_map_t m;
     kam_u64 entry = 0;
-    kam_status_t s = kam_fill_map(c->bs, &key);
+    kam_status_t s = kam_alloc_map(c->bs, &m);
     if (KAM_EFI_ERROR(s)) {
         kam_log("KAM: GetMemoryMap failed\n");
         return s;
     }
+    kam_store_map(&m);
     kam_print_map();
     s = kam_load_elf(c, path, &entry);
     if (KAM_EFI_ERROR(s))
@@ -471,14 +481,15 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
     kam_log("KAM: exiting boot services.\n");
     kam_log_no_conout();
     kam_log_flush(c->bs, c->root);
-    s = kam_exit_boot(c, key);
-    if (KAM_EFI_ERROR(s)) {
-        kam_log("KAM: ExitBootServices failed\n");
-        return s;
-    }
+    s = kam_exit_boot(c, &m);
 
     /* Firmware console is dead from here on. Direct serial only. */
     kam_raw_serial_init();
+    if (KAM_EFI_ERROR(s)) {
+        kam_raw_puts("KAM: ExitBootServices failed, halting.\n");
+        kam_raw_halt();
+    }
+    kam_store_map(&m);
     kam_raw_puts("KAM: jumping to kernel.\n");
     ((kam_kernel_fn)entry)(&kam_map);
     kam_raw_puts("KAM: kernel returned, halting.\n");
@@ -596,7 +607,7 @@ static kam_status_t kam_linux_read(kam_ctx_t *c, const kam_entry_t *e,
 
 static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
     kam_bz_job_t j = {0, 0, 0, 0, 0, 0, 0};
-    kam_usize key = 0;
+    kam_fw_map_t m;
     kam_status_t s;
     int bz;
 
@@ -604,10 +615,11 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
     s = kam_linux_claim(c, &j);
     if (KAM_EFI_ERROR(s))
         return s;
-    if (KAM_EFI_ERROR(kam_fill_map(c->bs, &key))) {
+    if (KAM_EFI_ERROR(kam_alloc_map(c->bs, &m))) {
         kam_log("KAM: GetMemoryMap failed\n");
         return KAM_EFI_DEVICE_ERROR;
     }
+    kam_store_map(&m);
     s = kam_linux_read(c, e, &j);
     if (KAM_EFI_ERROR(s))
         return s;
