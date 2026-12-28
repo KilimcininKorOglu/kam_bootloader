@@ -114,6 +114,7 @@ typedef kam_status_t (*kam_alloc_pages_fn)(kam_u32 type, kam_u32 memtype,
                                             kam_usize pages, kam_u64 *addr);
 typedef kam_status_t (*kam_alloc_pool_fn)(kam_u32 memtype, kam_usize size,
                                            void **buf);
+typedef kam_status_t (*kam_free_pool_fn)(void *buf);
 typedef kam_status_t (*kam_handle_proto_fn)(kam_handle_t handle,
                                              const kam_guid_t *guid,
                                              void **iface);
@@ -221,7 +222,7 @@ struct kam_boot_services {
     void *free_pages;       /* +48 */
     kam_get_map_fn get_map; /* +56 */
     kam_alloc_pool_fn alloc_pool;   /* +64 */
-    void *free_pool;        /* +72 */
+    kam_free_pool_fn free_pool; /* +72 */
     void *create_event;     /* +80 */
     void *set_timer;        /* +88 */
     void *wait_event;       /* +96 */

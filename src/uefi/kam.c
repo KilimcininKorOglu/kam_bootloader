@@ -26,32 +26,42 @@
 #endif
 
 #define KAM_MAP_REQ_MAX (1u << 20) /* 1MB sanity cap on map bytes */
-#define KAM_KERNEL_MAX 131072u /* 128KB static read buffer */
+#define KAM_KERNEL_MAX 131072u     /* 128KB file cap */
+#define KAM_CONFIG_MAX 8192u
+#define KAM_PW_CHARS 64u
+#define KAM_PW_TRIES 3
 
-typedef kam_status_t (*kam_free_pool_fn)(void *p);
 static kam_memmap_t kam_map;
 static kam_u8 kam_info_buf[128];
 static kam_entry_t kam_scanout[KAM_SCAN_MAX];
 static kam_config_t kam_cfg;
 
+/* What every boot path needs from efi_main. */
+typedef struct kam_ctx {
+    kam_handle_t image;
+    kam_system_table_t *st;
+    kam_boot_services_t *bs;
+    kam_handle_t our_dev;
+    kam_file_proto_t *root; /* our own volume, then the selected one */
+} kam_ctx_t;
+
 static const kam_char16 KAM_INI_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0};
 
+/* ---------------- helpers ---------------- */
+
+/* Upper-case ASCII, everything else as it is. */
+static kam_char16 kam_fold(kam_char16 c) {
+    return (kam_char16)(c >= 'a' && c <= 'z' ? c - 32 : c);
+}
+
 static int kam_path_eq(const kam_char16 *a, const kam_char16 *b) {
-    kam_usize i = 0;
-    for (;;) {
-        kam_u8 ca = (kam_u8)(a[i] > 127 ? 0 : a[i]);
-        kam_u8 cb = (kam_u8)(b[i] > 127 ? 0 : b[i]);
-        if (ca >= 'a' && ca <= 'z')
-            ca -= 32u;
-        if (cb >= 'a' && cb <= 'z')
-            cb -= 32u;
-        if (ca != cb)
-            return 0;
-        if (ca == 0)
+    kam_usize i;
+    for (i = 0; kam_fold(a[i]) == kam_fold(b[i]); i++) {
+        if (kam_fold(a[i]) == 0)
             return 1;
-        i++;
     }
+    return 0;
 }
 
 static kam_usize kam_strlen16(const kam_char16 *s) {
@@ -61,98 +71,66 @@ static kam_usize kam_strlen16(const kam_char16 *s) {
     return n;
 }
 
-static void kam_put_path(kam_system_table_t *st, const kam_char16 *p) {
-    char tmp[2] = {0, 0};
-    (void)st;
-    while (*p) {
-        tmp[0] = (char)(*p < 128 ? *p : '?');
-        kam_log(tmp);
-        p++;
+static void kam_log_char(char c) {
+    char tmp[2] = {c, 0};
+    kam_log(tmp);
+}
+
+static void kam_log_path(const kam_char16 *p) {
+    for (; *p; p++)
+        kam_log_char((char)(*p < 128 ? *p : '?'));
+}
+
+static void kam_free(kam_boot_services_t *bs, void *p) {
+    if (p && bs->free_pool)
+        bs->free_pool(p);
+}
+
+/* ---------------- menu ---------------- */
+
+static const char *kam_kind_name(kam_entry_kind_t kind) {
+    switch (kind) {
+    case KAM_ENTRY_ELF:
+        return " [elf]\n";
+    case KAM_ENTRY_EFI:
+        return " [efi]\n";
+    case KAM_ENTRY_ISO:
+        return " [iso]\n";
+    default:
+        return " [linux]\n";
     }
 }
 
-static void kam_put_hex(kam_system_table_t *st, kam_u64 v) {
+static void kam_menu_print(kam_usize count) {
     kam_usize i;
-    (void)st;
-    kam_log("0x");
-    for (i = 0; i < 16; i++) {
-        kam_u8 n = (kam_u8)((v >> 60) & 0xF);
-        char c = (char)(n < 10 ? '0' + n : 'a' + (n - 10));
-        char tmp[2] = {c, 0};
-        kam_log(tmp);
-        v <<= 4;
-    }
-}
-
-static void kam_put_u64(kam_system_table_t *st, kam_u64 v) {
-    char buf[20];
-    int i = 0;
-    (void)st;
-    if (v == 0) {
-        kam_log("0");
-        return;
-    }
-    while (v > 0 && i < 20) {
-        buf[i++] = (char)('0' + (v % 10));
-        v /= 10;
-    }
-    while (i > 0) {
-        char tmp[2] = {buf[--i], 0};
-        kam_log(tmp);
-    }
-}
-
-/* Menu over entries. Timeout boots def_idx. Returns chosen index. */
-static kam_usize kam_menu(kam_system_table_t *st, kam_usize count,
-                          kam_usize timeout, kam_usize def) {
-    kam_text_in_t *cin = st->con_in;
-    kam_key_t key;
-    kam_status_t s;
-    kam_usize i;
-    int t, polls;
-
     for (i = 0; i < count; i++) {
-        kam_put_u64(st, (kam_u64)(i + 1));
+        kam_log_u64(i + 1);
         kam_log(") [hd");
-        kam_put_u64(st, (kam_u64)kam_cfg.entries[i].vol);
+        kam_log_u64(kam_cfg.entries[i].vol);
         kam_log("] ");
         kam_log(kam_cfg.entries[i].label);
-        kam_log(kam_cfg.entries[i].kind == KAM_ENTRY_ELF ? " [elf]\n"
-                 : kam_cfg.entries[i].kind == KAM_ENTRY_EFI  ? " [efi]\n"
-                 : kam_cfg.entries[i].kind == KAM_ENTRY_ISO  ? " [iso]\n"
-                                                        : " [linux]\n");
+        kam_log(kam_kind_name(kam_cfg.entries[i].kind));
     }
-    if (def >= count)
-        def = 0;
-    if (timeout == 0) {
-        kam_log("Booting default now.\n");
-        return def;
-    }
-    if (timeout > 60)
-        timeout = 60;
-    if (!cin || !cin->read_key || !st->boot->stall) {
-        kam_log("No input services, booting default.\n");
-        return def;
-    }
-    kam_log("Booting ");
-    kam_put_u64(st, (kam_u64)(def + 1));
-    kam_log(" in ");
-    kam_put_u64(st, (kam_u64)timeout);
-    if (count > 9)
-        kam_log("s, press 1-9,a-f.\n");
-    else
-        kam_log("s, press 1-9.\n");
-    polls = (int)(timeout * 10);
-    for (t = 0; t < polls; t++) {
-        s = cin->read_key(cin, &key);
-        if (s == KAM_EFI_SUCCESS) {
-            kam_usize sel = count;
-            if (key.unicode >= (kam_char16)'1' &&
-                key.unicode <= (kam_char16)'9')
-                sel = (kam_usize)(key.unicode - (kam_char16)'1');
-            else if (key.unicode >= (kam_char16)'a' &&
-                     key.unicode <= (kam_char16)'f')
-                sel = (kam_usize)(9 + key.unicode - (kam_char16)'a');
+}
+
+/* Entry index for a menu key, count when the key selects nothing. */
+static kam_usize kam_menu_key(kam_char16 c, kam_usize count) {
+    kam_usize sel = count;
+    if (c >= '1' && c <= '9')
+        sel = (kam_usize)(c - '1');
+    else if (c >= 'a' && c <= 'f')
+        sel = (kam_usize)(9 + c - 'a');
+    return sel < count ? sel : count;
+}
+
+/* Poll the keyboard for timeout seconds. Returns the default at the end. */
+static kam_usize kam_menu_wait(kam_system_table_t *st, kam_usize count,
+                               kam_usize timeout, kam_usize def) {
+    kam_usize polls = timeout * 10;
+    for (; polls > 0; polls--) {
+        kam_key_t key;
+        if (st->con_in->read_key(st->con_in, &key) == KAM_EFI_SUCCESS) {
+            kam_usize sel = kam_menu_key(key.unicode, count);
             if (sel < count)
                 return sel;
         }
@@ -161,79 +139,91 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize count,
     return def;
 }
 
-/* Fill kam_map from GetMemoryMap. Starts with a generous pool buffer and
- * grows to the firmware-reported size on BUFFER_TOO_SMALL, so large maps
- * (many descriptors) work instead of failing on a fixed static buffer.
- * Returns the map key for ExitBootServices. */
-static kam_status_t kam_fill_map(kam_system_table_t *st, kam_usize *key_out) {
-    kam_boot_services_t *bs = st->boot;
-    kam_mem_desc_t *buf = 0;
-    kam_usize buf_size = 65536u;
-    kam_usize size = 0;
-    kam_usize key = 0;
-    kam_usize desc_size = 0;
-    kam_u32 desc_ver = 0;
-    kam_usize n, i;
-    kam_status_t s;
-    int tries;
+static int kam_has_input(const kam_system_table_t *st) {
+    return st->con_in && st->con_in->read_key && st->boot->stall;
+}
 
-    if (!bs || !bs->get_map || !bs->alloc_pool)
-        return KAM_EFI_UNSUPPORTED;
-    s = bs->alloc_pool(KAM_EFI_LOADER_DATA, buf_size, (void **)&buf);
-    if (KAM_EFI_ERROR(s) || !buf)
-        return KAM_EFI_DEVICE_ERROR;
-    for (tries = 0; tries < 3; tries++) {
-        size = buf_size;
-        s = bs->get_map(&size, buf, &key, &desc_size, &desc_ver);
-        if (!KAM_EFI_ERROR(s))
-            break;
-        if (s != KAM_EFI_BUFFER_TOO_SMALL || size <= buf_size ||
-            size > KAM_MAP_REQ_MAX)
-            break;
-        if (bs->free_pool)
-            ((kam_free_pool_fn)bs->free_pool)(buf);
-        buf = 0;
-        buf_size = size;
-        s = bs->alloc_pool(KAM_EFI_LOADER_DATA, buf_size, (void **)&buf);
-        if (KAM_EFI_ERROR(s) || !buf)
-            return KAM_EFI_DEVICE_ERROR;
+/* Menu over entries. Timeout boots def. Returns chosen index. */
+static kam_usize kam_menu(kam_system_table_t *st, kam_usize count,
+                          kam_usize timeout, kam_usize def) {
+    kam_menu_print(count);
+    if (def >= count)
+        def = 0;
+    if (timeout == 0) {
+        kam_log("Booting default now.\n");
+        return def;
     }
-    if (KAM_EFI_ERROR(s)) {
-        if (buf && bs->free_pool)
-            ((kam_free_pool_fn)bs->free_pool)(buf);
-        return s;
+    if (!kam_has_input(st)) {
+        kam_log("No input services, booting default.\n");
+        return def;
     }
-    if (desc_size < sizeof(kam_mem_desc_t)) {
-        if (bs->free_pool)
-            ((kam_free_pool_fn)bs->free_pool)(buf);
-        return KAM_EFI_DEVICE_ERROR;
-    }
+    kam_log("Booting ");
+    kam_log_u64(def + 1);
+    kam_log(" in ");
+    kam_log_u64(timeout);
+    kam_log(count > 9 ? "s, press 1-9,a-f.\n" : "s, press 1-9.\n");
+    return kam_menu_wait(st, count, timeout, def);
+}
 
-    n = size / desc_size;
+/* ---------------- memory map ---------------- */
+
+/* Convert firmware descriptors into the shared kernel map. */
+static void kam_store_map(const kam_u8 *buf, kam_usize size,
+                          kam_usize desc_size) {
+    kam_usize n = size / desc_size;
+    kam_usize i;
     if (n > KAM_MEMMAP_MAX)
         n = KAM_MEMMAP_MAX;
     kam_map.count = (kam_u32)n;
     kam_map._pad = 0;
     for (i = 0; i < n; i++) {
         const kam_mem_desc_t *d =
-            (const kam_mem_desc_t *)((const kam_u8 *)buf + i * desc_size);
+            (const kam_mem_desc_t *)(buf + i * desc_size);
         kam_map.entries[i].base = d->phys;
         kam_map.entries[i].len = d->pages * 4096u;
         kam_map.entries[i].type =
             (d->type == KAM_EFI_CONVENTIONAL) ? 1u : d->type;
         kam_map.entries[i].flags = (kam_u32)(d->attr & 0xFFFFFFFFu);
     }
-    if (bs->free_pool)
-        ((kam_free_pool_fn)bs->free_pool)(buf);
-    *key_out = key;
-    return KAM_EFI_SUCCESS;
 }
 
+/* Fill kam_map from GetMemoryMap. Starts with a generous pool buffer and
+ * grows to the firmware-reported size on BUFFER_TOO_SMALL, so large maps
+ * (many descriptors) work instead of failing on a fixed static buffer.
+ * Returns the map key for ExitBootServices. */
+static kam_status_t kam_fill_map(kam_boot_services_t *bs,
+                                 kam_usize *key_out) {
+    kam_u8 *buf = 0;
+    kam_usize buf_size = 65536u;
+    kam_usize size = 0, desc_size = 0;
+    kam_u32 desc_ver = 0;
+    kam_status_t s = KAM_EFI_BUFFER_TOO_SMALL;
+    int tries;
+
+    for (tries = 0; tries < 3 && s == KAM_EFI_BUFFER_TOO_SMALL &&
+                    buf_size <= KAM_MAP_REQ_MAX;
+         tries++) {
+        s = bs->alloc_pool(KAM_EFI_LOADER_DATA, buf_size, (void **)&buf);
+        if (KAM_EFI_ERROR(s))
+            return s;
+        size = buf_size;
+        s = bs->get_map(&size, (kam_mem_desc_t *)buf, key_out, &desc_size,
+                        &desc_ver);
+        if (!KAM_EFI_ERROR(s) && desc_size < sizeof(kam_mem_desc_t))
+            s = KAM_EFI_DEVICE_ERROR;
+        if (!KAM_EFI_ERROR(s))
+            kam_store_map(buf, size, desc_size);
+        kam_free(bs, buf);
+        buf_size = size;
+    }
+    return s;
+}
+
+/* ---------------- files ---------------- */
+
 /* Read a whole file (CHAR16 path) into an AllocatePool buffer. */
-static kam_status_t kam_read_file(kam_boot_services_t *bs,
-                                  kam_file_proto_t *root,
-                                  const kam_char16 *path, kam_u8 **img_out,
-                                  kam_usize *size_out) {
+static kam_status_t kam_read_file(kam_ctx_t *c, const kam_char16 *path,
+                                  kam_u8 **img_out, kam_usize *size_out) {
     kam_file_proto_t *f = 0;
     kam_file_info_t *info = (kam_file_info_t *)kam_info_buf;
     kam_usize info_size = sizeof(kam_info_buf);
@@ -241,7 +231,7 @@ static kam_status_t kam_read_file(kam_boot_services_t *bs,
     kam_u8 *buf = 0;
     kam_status_t s;
 
-    s = root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
+    s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
     if (KAM_EFI_ERROR(s) || !f)
         return KAM_EFI_NOT_FOUND;
     s = f->getinfo(f, &KAM_GUID_FILE_INFO, &info_size, info);
@@ -249,7 +239,7 @@ static kam_status_t kam_read_file(kam_boot_services_t *bs,
         info->filesize > KAM_KERNEL_MAX)
         return KAM_EFI_DEVICE_ERROR;
     size = (kam_usize)info->filesize;
-    s = bs->alloc_pool(KAM_EFI_LOADER_DATA, size, (void **)&buf);
+    s = c->bs->alloc_pool(KAM_EFI_LOADER_DATA, size, (void **)&buf);
     if (KAM_EFI_ERROR(s) || !buf)
         return KAM_EFI_DEVICE_ERROR;
     s = f->read(f, &size, buf);
@@ -260,76 +250,69 @@ static kam_status_t kam_read_file(kam_boot_services_t *bs,
     return KAM_EFI_SUCCESS;
 }
 
-typedef void (*kam_kernel_fn)(const kam_memmap_t *map);
+/* ---------------- password gate ---------------- */
 
-/* Boot password gate. Hidden entry with '*' echo, SHA-256(salt + pw)
- * against the KAM.INI hash, constant-time compare, 3 tries then halt
- * (returning would fall through to the next firmware boot option). */
+/* Read one password line with '*' echo. Returns its length. */
+static kam_usize kam_read_password(kam_system_table_t *st, char *pw) {
+    kam_usize len = 0;
+    for (;;) {
+        kam_key_t key;
+        if (st->con_in->read_key(st->con_in, &key) != KAM_EFI_SUCCESS) {
+            st->boot->stall(50000);
+            continue;
+        }
+        if (key.unicode == '\r')
+            return len;
+        if (key.unicode == '\b' && len > 0)
+            len--;
+        if (key.unicode >= 32 && key.unicode <= 126 &&
+            len + 1 < KAM_PW_CHARS) {
+            pw[len++] = (char)key.unicode;
+            kam_log_conout("*");
+        }
+    }
+}
+
+/* SHA-256(salt + pw) against the KAM.INI hash, constant-time compare. */
+static int kam_password_ok(const char *pw, kam_usize len) {
+    kam_u8 salted[KAM_SALT_CHARS + KAM_PW_CHARS];
+    kam_u8 digest[32];
+    kam_usize n = 0, i;
+    while (kam_cfg.pw_salt[n] && n + 1 < KAM_SALT_CHARS) {
+        salted[n] = (kam_u8)kam_cfg.pw_salt[n];
+        n++;
+    }
+    for (i = 0; i < len; i++)
+        salted[n++] = (kam_u8)pw[i];
+    kam_sha256_once(salted, n, digest);
+    return kam_ct_eq(digest, kam_cfg.pw_hash, 32);
+}
+
+/* Boot password gate: 3 tries, then halt (returning would fall through
+ * to the next firmware boot option). */
 static void kam_password_gate(kam_system_table_t *st) {
-    kam_text_in_t *cin;
     int tries;
     if (!kam_cfg.has_pw)
         return;
-    cin = st->con_in;
-    if (!cin || !cin->read_key || !st->boot->stall) {
+    if (!kam_has_input(st)) {
         kam_log("KAM: no input for password, halting.\n");
         kam_raw_halt();
     }
-    for (tries = 0; tries < 3; tries++) {
-        char pw[64];
-        kam_usize len = 0;
-        kam_u8 salted[128];
-        kam_u8 digest[32];
-        kam_usize slen = 0;
-        kam_usize i;
+    for (tries = 0; tries < KAM_PW_TRIES; tries++) {
+        char pw[KAM_PW_CHARS];
+        kam_usize len;
         kam_log("Password: ");
-        for (;;) {
-            kam_key_t key;
-            kam_status_t s = cin->read_key(cin, &key);
-            if (s != KAM_EFI_SUCCESS) {
-                st->boot->stall(50000);
-                continue;
-            }
-            if (key.unicode == (kam_char16)'\r')
-                break;
-            if (key.unicode == (kam_char16)'\b') {
-                if (len > 0)
-                    len--;
-                continue;
-            }
-            if (key.unicode >= 32 && key.unicode <= 126 && len + 1 < 64) {
-                pw[len++] = (char)key.unicode;
-                kam_log_conout("*");
-            }
-        }
-        pw[len] = 0;
+        len = kam_read_password(st, pw);
         kam_log("\n");
-        while (kam_cfg.pw_salt[slen] && slen < 63)
-            slen++;
-        for (i = 0; i < slen; i++)
-            salted[i] = (kam_u8)kam_cfg.pw_salt[i];
-        for (i = 0; i < len; i++)
-            salted[slen + i] = (kam_u8)pw[i];
-        kam_sha256_once(salted, slen + len, digest);
-        for (i = 0; i < 64; i++)
-            pw[i] = 0;
-        if (kam_ct_eq(digest, kam_cfg.pw_hash, 32)) {
-            for (i = 0; i < 32; i++)
-                digest[i] = 0;
+        if (kam_password_ok(pw, len))
             return;
-        }
-        for (i = 0; i < 32; i++)
-            digest[i] = 0;
         kam_log("KAM: wrong password\n");
     }
     kam_log("KAM: access denied\n");
     kam_raw_halt();
 }
 
-static void kam_log_char(char c) {
-    char tmp[2] = {c, 0};
-    kam_log(tmp);
-}
+/* ---------------- ISO ---------------- */
 
 static int kam_iso_read_sector(void *ctx, kam_u32 lba, kam_u8 *out) {
     kam_file_proto_t *f = (kam_file_proto_t *)ctx;
@@ -341,13 +324,15 @@ static int kam_iso_read_sector(void *ctx, kam_u32 lba, kam_u8 *out) {
 }
 
 /* ISO probe: verify volume + catalog sector by sector, report. */
-static kam_status_t kam_boot_iso(kam_file_proto_t *root,
-                                 const kam_char16 *path) {
+static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_char16 *path) {
     kam_file_proto_t *f = 0;
     kam_iso_io_t io;
     kam_status_t s;
 
-    s = root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
+    kam_log("KAM: probing ");
+    kam_log_path(path);
+    kam_log("\n");
+    s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
     if (KAM_EFI_ERROR(s) || !f) {
         kam_log("KAM: iso file missing\n");
         return KAM_EFI_NOT_FOUND;
@@ -357,115 +342,136 @@ static kam_status_t kam_boot_iso(kam_file_proto_t *root,
     io.puts = kam_log;
     io.putc = kam_log_char;
     io.putu = kam_log_u64;
-    s = KAM_EFI_SUCCESS;
     if (kam_iso_boot_report(&io)) {
         kam_log("KAM: bad ISO image\n");
         s = KAM_EFI_UNSUPPORTED;
     }
     f->close(f);
+    kam_log("KAM: iso probe returned\n");
+    kam_log_flush(c->bs, c->root);
     return s;
 }
 
-/* ELF direct-boot: map, load, ExitBootServices, jump. Never returns. */
-static kam_status_t kam_boot_elf(kam_handle_t image, kam_system_table_t *st,
-                                 kam_file_proto_t *root,
-                                 const kam_char16 *path) {
-    kam_boot_services_t *bs = st->boot;
-    kam_usize key = 0;
-    kam_status_t s;
-    kam_u32 i;
-    kam_u64 free_bytes = 0;
-    kam_u8 *kimg = 0;
-    kam_usize ksize = 0;
-    kam_seg_t segs[KAM_ELF_MAXSEG];
-    kam_usize nseg = 0;
-    kam_u64 entry;
-    int tries;
+/* ---------------- ELF ---------------- */
 
-    s = kam_fill_map(st, &key);
-    if (KAM_EFI_ERROR(s)) {
-        kam_log("KAM: GetMemoryMap failed\n");
-        return s;
-    }
+typedef void (*kam_kernel_fn)(const kam_memmap_t *map);
+
+static void kam_print_map(void) {
+    kam_u64 free_bytes = 0;
+    kam_u32 i;
     for (i = 0; i < kam_map.count; i++) {
         kam_log("MEM ");
-        kam_put_hex(st, kam_map.entries[i].base);
+        kam_log_hex(kam_map.entries[i].base);
         kam_log(" len ");
-        kam_put_hex(st, kam_map.entries[i].len);
+        kam_log_hex(kam_map.entries[i].len);
         kam_log(" type ");
-        kam_put_u64(st, kam_map.entries[i].type);
+        kam_log_u64(kam_map.entries[i].type);
         kam_log("\n");
         if (kam_map.entries[i].type == 1)
             free_bytes += kam_map.entries[i].len;
     }
     kam_log("Free RAM: ");
-    kam_put_u64(st, free_bytes);
+    kam_log_u64(free_bytes);
     kam_log(" bytes\n");
+}
 
-    s = kam_read_file(bs, root, path, &kimg, &ksize);
+/* Allocate the whole span once: segments may share pages. */
+static kam_status_t kam_claim_segments(kam_boot_services_t *bs,
+                                       const kam_seg_t *segs,
+                                       kam_usize nseg) {
+    kam_u64 lo = ~(kam_u64)0, hi = 0, addr;
+    kam_status_t s;
+    kam_usize i;
+    for (i = 0; i < nseg; i++) {
+        kam_u64 b = segs[i].paddr & ~(kam_u64)4095u;
+        kam_u64 e = (segs[i].paddr + segs[i].memsz + 4095u) & ~(kam_u64)4095u;
+        if (b < lo)
+            lo = b;
+        if (e > hi)
+            hi = e;
+    }
+    addr = lo;
+    s = bs->alloc_pages(KAM_ALLOC_ADDRESS, KAM_EFI_LOADER_DATA,
+                        (hi - lo) / 4096u, &addr);
+    if (KAM_EFI_ERROR(s) || addr != lo) {
+        kam_log("KAM: segment alloc failed\n");
+        return KAM_EFI_DEVICE_ERROR;
+    }
+    return KAM_EFI_SUCCESS;
+}
+
+/* Read the kernel file and place its segments. */
+static kam_status_t kam_load_elf(kam_ctx_t *c, const kam_char16 *path,
+                                 kam_u64 *entry) {
+    kam_seg_t segs[KAM_ELF_MAXSEG];
+    kam_usize nseg = 0, ksize = 0;
+    kam_u8 *kimg = 0;
+    kam_status_t s = kam_read_file(c, path, &kimg, &ksize);
     if (KAM_EFI_ERROR(s)) {
         kam_log("KAM: kernel file missing\n");
         return s;
     }
     kam_log("KAM: kernel file bytes: ");
-    kam_put_u64(st, ksize);
+    kam_log_u64(ksize);
     kam_log("\n");
-    entry = kam_elf_prepare(kimg, ksize, segs, &nseg);
-    if (entry == 0) {
+    *entry = kam_elf_prepare(kimg, ksize, segs, &nseg);
+    if (*entry == 0) {
         kam_log("KAM: bad kernel ELF\n");
         return KAM_EFI_UNSUPPORTED;
     }
+    s = kam_claim_segments(c->bs, segs, nseg);
+    if (!KAM_EFI_ERROR(s))
+        kam_elf_commit(kimg, segs, nseg);
+    return s;
+}
 
-    /* Allocate the whole span once: segments may share pages. */
-    {
-        kam_u64 lo = ~(kam_u64)0, hi = 0;
-        kam_u64 pages, addr;
-        for (i = 0; i < nseg; i++) {
-            kam_u64 b = segs[i].paddr & ~(kam_u64)4095u;
-            kam_u64 e =
-                (segs[i].paddr + segs[i].memsz + 4095u) & ~(kam_u64)4095u;
-            if (b < lo)
-                lo = b;
-            if (e > hi)
-                hi = e;
-        }
-        pages = (hi - lo) / 4096u;
-        addr = lo;
-        s = bs->alloc_pages(KAM_ALLOC_ADDRESS, KAM_EFI_LOADER_DATA, pages,
-                            &addr);
-        if (KAM_EFI_ERROR(s) || addr != lo) {
-            kam_log("KAM: segment alloc failed\n");
-            return KAM_EFI_DEVICE_ERROR;
-        }
+/* On GOP consoles ConOut text shares the framebuffer, so earlier text
+ * would dirty the art. After this only direct serial is used. */
+static void kam_draw_header(kam_boot_services_t *bs) {
+    kam_u32 gw = 0, gh = 0;
+    if (kam_gop_draw(bs, &gw, &gh)) {
+        kam_log("GOP ");
+        kam_log_u64(gw);
+        kam_log("x");
+        kam_log_u64(gh);
+        kam_log("\n");
     }
-    kam_elf_commit(kimg, segs, nseg);
+}
 
-    /* Paint the header last: on GOP consoles ConOut text shares the
-     * framebuffer, so earlier text would dirty the art. After this only
-     * direct serial is used, leaving the art pristine for the kernel. */
-    {
-        kam_u32 gw = 0, gh = 0;
-        if (kam_gop_draw(bs, &gw, &gh)) {
-            kam_log("GOP ");
-            kam_put_u64(st, (kam_u64)gw);
-            kam_log("x");
-            kam_put_u64(st, (kam_u64)gh);
-            kam_log("\n");
-        }
-    }
-
-    /* ExitBootServices with map-key retry (the map may change under us). */
-    kam_log("KAM: exiting boot services.\n");
-    kam_log_no_conout();
-    kam_log_flush(bs, root);
+/* ExitBootServices with map-key retry (the map may change under us). */
+static kam_status_t kam_exit_boot(kam_ctx_t *c, kam_usize key) {
+    kam_status_t s = KAM_EFI_SUCCESS;
+    int tries;
     for (tries = 0; tries < 3; tries++) {
-        s = bs->exit_bs(image, key);
+        s = c->bs->exit_bs(c->image, key);
         if (!KAM_EFI_ERROR(s))
-            break;
-        s = kam_fill_map(st, &key);
+            return s;
+        s = kam_fill_map(c->bs, &key);
         if (KAM_EFI_ERROR(s))
             return s;
     }
+    return s;
+}
+
+/* ELF direct-boot: map, load, ExitBootServices, jump. Never returns. */
+static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
+    kam_usize key = 0;
+    kam_u64 entry = 0;
+    kam_status_t s = kam_fill_map(c->bs, &key);
+    if (KAM_EFI_ERROR(s)) {
+        kam_log("KAM: GetMemoryMap failed\n");
+        return s;
+    }
+    kam_print_map();
+    s = kam_load_elf(c, path, &entry);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    kam_draw_header(c->bs);
+
+    kam_log("KAM: exiting boot services.\n");
+    kam_log_no_conout();
+    kam_log_flush(c->bs, c->root);
+    s = kam_exit_boot(c, key);
     if (KAM_EFI_ERROR(s)) {
         kam_log("KAM: ExitBootServices failed\n");
         return s;
@@ -480,67 +486,152 @@ static kam_status_t kam_boot_elf(kam_handle_t image, kam_system_table_t *st,
     return KAM_EFI_SUCCESS;
 }
 
-/* EFI chainload: volume device path + FILEPATH node, LoadImage/StartImage. */
-static kam_status_t kam_chainload(kam_boot_services_t *bs,
-                                  kam_handle_t image, kam_handle_t dev,
-                                  const kam_char16 *path) {
-    const kam_u8 *base;
-    const kam_u8 *p;
-    kam_usize prefix, n, node_len, total;
-    kam_u8 *buf = 0;
-    kam_handle_t child = 0;
-    kam_status_t s;
-    kam_usize i;
+/* ---------------- chainload ---------------- */
 
-    /* Resolve against the entry's own volume device path. */
-    s = bs->handle_proto(dev, &KAM_GUID_DEVPATH, (void **)&base);
-    if (KAM_EFI_ERROR(s) || !base)
-        return KAM_EFI_NOT_FOUND;
-    p = base;
-    for (;;) {
-        kam_usize len = (kam_usize)p[2] | ((kam_usize)p[3] << 8);
-        if (p[0] == 0x7F && p[1] == 0xFF)
-            break;
+/* Bytes before the end node of a device path, or 0 when it is broken. */
+static kam_usize kam_devpath_len(const kam_u8 *p) {
+    kam_usize off = 0;
+    while (p[off] != 0x7F || p[off + 1] != 0xFF) {
+        kam_usize len = (kam_usize)p[off + 2] | ((kam_usize)p[off + 3] << 8);
         if (len < 4)
-            return KAM_EFI_DEVICE_ERROR;
-        p += len;
+            return 0;
+        off += len;
     }
-    prefix = (kam_usize)(p - base);
-    n = kam_strlen16(path);
-    node_len = 4 + (n + 1) * 2;
-    total = prefix + node_len + 4;
-    s = bs->alloc_pool(KAM_EFI_LOADER_DATA, total, (void **)&buf);
-    if (KAM_EFI_ERROR(s) || !buf)
-        return KAM_EFI_DEVICE_ERROR;
-    for (i = 0; i < prefix; i++)
-        buf[i] = base[i];
-    buf[prefix + 0] = 4;
-    buf[prefix + 1] = 4;
-    buf[prefix + 2] = (kam_u8)(node_len & 0xFF);
-    buf[prefix + 3] = (kam_u8)((node_len >> 8) & 0xFF);
-    for (i = 0; i <= n; i++) {
-        buf[prefix + 4 + i * 2] = (kam_u8)(path[i] & 0xFF);
-        buf[prefix + 4 + i * 2 + 1] = (kam_u8)((path[i] >> 8) & 0xFF);
-    }
-    buf[prefix + node_len + 0] = 0x7F;
-    buf[prefix + node_len + 1] = 0xFF;
-    buf[prefix + node_len + 2] = 4;
-    buf[prefix + node_len + 3] = 0;
-    s = bs->load_image(0, image, buf, 0, 0, &child);
-    if (KAM_EFI_ERROR(s) || !child)
-        return s;
-    return bs->start_image(child, 0, 0);
+    return off;
 }
 
-/* Windows layout probe: existence checks for the well-known markers.
- * bootmgfw.efi itself is chainloaded through the normal .EFI path;
- * WinPE remount + driver injection happen inside Windows, out of scope. */
+static void kam_devpath_node(kam_u8 *n, kam_u8 type, kam_u8 sub,
+                             kam_usize len) {
+    n[0] = type;
+    n[1] = sub;
+    n[2] = (kam_u8)(len & 0xFF);
+    n[3] = (kam_u8)((len >> 8) & 0xFF);
+}
+
+/* Volume device path + FILEPATH node + end node, in a pool buffer. */
+static kam_u8 *kam_file_devpath(kam_boot_services_t *bs, kam_handle_t dev,
+                                const kam_char16 *path) {
+    const kam_u8 *base = 0;
+    kam_u8 *buf = 0;
+    kam_usize prefix, chars, node_len, i;
+
+    if (KAM_EFI_ERROR(
+            bs->handle_proto(dev, &KAM_GUID_DEVPATH, (void **)&base)) ||
+        !base)
+        return 0;
+    prefix = kam_devpath_len(base);
+    chars = kam_strlen16(path) + 1;
+    node_len = 4 + chars * 2;
+    if (prefix == 0 ||
+        KAM_EFI_ERROR(bs->alloc_pool(KAM_EFI_LOADER_DATA,
+                                     prefix + node_len + 4, (void **)&buf)))
+        return 0;
+    for (i = 0; i < prefix; i++)
+        buf[i] = base[i];
+    kam_devpath_node(buf + prefix, 4, 4, node_len);
+    for (i = 0; i < chars; i++) {
+        buf[prefix + 4 + i * 2] = (kam_u8)(path[i] & 0xFF);
+        buf[prefix + 5 + i * 2] = (kam_u8)((path[i] >> 8) & 0xFF);
+    }
+    kam_devpath_node(buf + prefix + node_len, 0x7F, 0xFF, 4);
+    return buf;
+}
+
+/* EFI chainload: LoadImage/StartImage on the entry's own volume. */
+static kam_status_t kam_chainload(kam_ctx_t *c, const kam_entry_t *e) {
+    kam_handle_t child = 0;
+    kam_status_t s = KAM_EFI_NOT_FOUND;
+    kam_u8 *path;
+
+    kam_log("KAM: chainloading ");
+    kam_log_path(e->path);
+    kam_log("\n");
+    path = kam_file_devpath(c->bs, e->dev, e->path);
+    if (path) {
+        s = c->bs->load_image(0, c->image, path, 0, 0, &child);
+        if (!KAM_EFI_ERROR(s) && child)
+            s = c->bs->start_image(child, 0, 0);
+        kam_free(c->bs, path);
+    }
+    kam_log("KAM: chainload returned\n");
+    kam_log_flush(c->bs, c->root);
+    return s;
+}
+
+/* ---------------- Linux ---------------- */
+
+typedef struct kam_bz_job {
+    kam_u64 img_addr, ird_addr, params_addr;
+    kam_u8 *img, *ird;
+    kam_usize isize, rsize;
+} kam_bz_job_t;
+
+static kam_status_t kam_linux_claim(kam_ctx_t *c, kam_bz_job_t *j) {
+    int bz = kam_bz_claim(c->bs, &j->img_addr, &j->ird_addr, &j->params_addr);
+    if (bz > 0)
+        return KAM_EFI_SUCCESS;
+    kam_log("KAM: bzImage claim failed stage ");
+    kam_log_u64((kam_u64)(kam_u32)(-bz));
+    kam_log(" status ");
+    kam_log_hex(kam_bz_last_status);
+    kam_log(" want ");
+    kam_log_hex(kam_bz_last_want);
+    kam_log("\n");
+    return KAM_EFI_DEVICE_ERROR;
+}
+
+static kam_status_t kam_linux_read(kam_ctx_t *c, const kam_entry_t *e,
+                                   kam_bz_job_t *j) {
+    if (KAM_EFI_ERROR(kam_read_file(c, e->path, &j->img, &j->isize))) {
+        kam_log("KAM: kernel file missing\n");
+        return KAM_EFI_NOT_FOUND;
+    }
+    if (e->initrd[0] &&
+        KAM_EFI_ERROR(kam_read_file(c, e->initrd, &j->ird, &j->rsize))) {
+        kam_log("KAM: initrd file missing\n");
+        return KAM_EFI_NOT_FOUND;
+    }
+    return KAM_EFI_SUCCESS;
+}
+
+static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
+    kam_bz_job_t j = {0, 0, 0, 0, 0, 0, 0};
+    kam_usize key = 0;
+    kam_status_t s;
+    int bz;
+
+    kam_log("KAM: direct linux boot\n");
+    s = kam_linux_claim(c, &j);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    if (KAM_EFI_ERROR(kam_fill_map(c->bs, &key))) {
+        kam_log("KAM: GetMemoryMap failed\n");
+        return KAM_EFI_DEVICE_ERROR;
+    }
+    s = kam_linux_read(c, e, &j);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    kam_log("KAM: jumping to bzImage.\n");
+    kam_log_flush(c->bs, c->root);
+    bz = kam_bz_boot(c->bs, j.img, j.isize, j.ird, j.rsize,
+                     e->cmdline[0] ? e->cmdline : "kam-test", &kam_map,
+                     j.img_addr, j.ird_addr, j.params_addr);
+    if (bz > 0)
+        return KAM_EFI_SUCCESS;
+    kam_log("KAM: bzImage refused stage ");
+    kam_log_u64((kam_u64)(kam_u32)(-bz));
+    kam_log("\n");
+    return KAM_EFI_UNSUPPORTED;
+}
+
+/* ---------------- Windows layout probe ---------------- */
+
+/* Existence checks for the well-known markers. bootmgfw.efi itself is
+ * chainloaded through the normal .EFI path; WinPE remount + driver
+ * injection happen inside Windows, out of scope. */
 static int kam_try_open(kam_file_proto_t *root, const kam_char16 *path) {
     kam_file_proto_t *f = 0;
-    kam_status_t s;
-    if (!root || !root->open)
-        return 0;
-    s = root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
+    kam_status_t s = root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
     return !KAM_EFI_ERROR(s) && f != 0;
 }
 
@@ -558,194 +649,133 @@ static const kam_char16 KAM_P_ESD[] = {
     '\\', 's', 'o', 'u', 'r', 'c', 'e', 's', '\\', 'i', 'n', 's', 't', 'a',
     'l', 'l', '.', 'e', 's', 'd', 0};
 
-static void kam_win_probe(kam_system_table_t *st, kam_file_proto_t *root) {
-    int mgfw, bcd, wim, esd;
-    mgfw = kam_try_open(root, KAM_P_MGFW);
-    bcd = kam_try_open(root, KAM_P_BCD);
-    wim = kam_try_open(root, KAM_P_WIM);
-    esd = kam_try_open(root, KAM_P_ESD);
-    if (!mgfw && !bcd && !wim && !esd)
+static void kam_win_probe(kam_file_proto_t *root) {
+    int mgfw = kam_try_open(root, KAM_P_MGFW);
+    int bcd = kam_try_open(root, KAM_P_BCD);
+    int wim = kam_try_open(root, KAM_P_WIM);
+    int esd = kam_try_open(root, KAM_P_ESD);
+    if (!(mgfw | bcd | wim | esd))
         return;
     kam_log("WIN markers mgfw=");
-    kam_put_u64(st, (kam_u64)mgfw);
+    kam_log_u64((kam_u64)mgfw);
     kam_log(" bcd=");
-    kam_put_u64(st, (kam_u64)bcd);
+    kam_log_u64((kam_u64)bcd);
     kam_log(" wim=");
-    kam_put_u64(st, (kam_u64)wim);
+    kam_log_u64((kam_u64)wim);
     kam_log(" esd=");
-    kam_put_u64(st, (kam_u64)esd);
+    kam_log_u64((kam_u64)esd);
     kam_log("\n");
+}
+
+/* ---------------- entry list ---------------- */
+
+/* Static config first: KAM/KAM.INI. Missing file = dynamic only. */
+static void kam_load_config(kam_ctx_t *c) {
+    kam_u8 *buf = 0;
+    kam_usize size = 0;
+    kam_config_parse(0, 0, &kam_cfg);
+    if (KAM_EFI_ERROR(kam_read_file(c, KAM_INI_PATH, &buf, &size)) ||
+        size > KAM_CONFIG_MAX)
+        return;
+    kam_config_parse(buf, size, &kam_cfg);
+    kam_log("KAM: config entries: ");
+    kam_log_u64(kam_cfg.count);
+    kam_log("\n");
+}
+
+/* Volumes compare by device handle; the numeric vol tag is
+ * scan-order-dependent and only for display. */
+static int kam_is_listed(const kam_entry_t *e) {
+    kam_usize i;
+    for (i = 0; i < kam_cfg.count; i++) {
+        if (kam_cfg.entries[i].dev == e->dev &&
+            kam_path_eq(kam_cfg.entries[i].path, e->path))
+            return 1;
+    }
+    return 0;
+}
+
+/* Byte loop: a struct assignment would call memcpy (freestanding). */
+static void kam_copy_entry(kam_entry_t *dst, const kam_entry_t *src) {
+    kam_usize i;
+    for (i = 0; i < sizeof(*dst); i++)
+        ((kam_u8 *)dst)[i] = ((const kam_u8 *)src)[i];
+}
+
+/* Append scanned files that the config does not list already. */
+static void kam_merge_scan(kam_ctx_t *c) {
+    kam_usize n = kam_scan_all(c->bs, c->image, kam_scanout, KAM_SCAN_MAX);
+    kam_usize i;
+    for (i = 0; i < kam_cfg.count; i++)
+        kam_cfg.entries[i].dev = c->our_dev; /* the config has no volumes */
+    for (i = 0; i < n && kam_cfg.count < KAM_SCAN_MAX; i++) {
+        if (!kam_is_listed(&kam_scanout[i]))
+            kam_copy_entry(&kam_cfg.entries[kam_cfg.count++],
+                           &kam_scanout[i]);
+    }
+}
+
+static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
+    if (e->dev != c->our_dev) {
+        c->root = 0;
+        if (KAM_EFI_ERROR(kam_fs_open_volume(c->bs, e->dev, &c->root)) ||
+            !c->root) {
+            kam_log("KAM: volume unavailable\n");
+            return KAM_EFI_NOT_FOUND;
+        }
+    }
+    switch (e->kind) {
+    case KAM_ENTRY_ELF:
+        return kam_boot_elf(c, e->path);
+    case KAM_ENTRY_LINUX:
+        return kam_boot_linux(c, e);
+    case KAM_ENTRY_ISO:
+        return kam_boot_iso(c, e->path);
+    default:
+        return kam_chainload(c, e);
+    }
+}
+
+/* Our own volume and its device handle. */
+static kam_status_t kam_open_self(kam_ctx_t *c) {
+    kam_loaded_image_t *li = 0;
+    kam_status_t s = c->bs->handle_proto(c->image, &KAM_GUID_LOADED_IMAGE,
+                                         (void **)&li);
+    if (KAM_EFI_ERROR(s) || !li)
+        return KAM_EFI_NOT_FOUND;
+    c->our_dev = li->dev_handle;
+    s = kam_fs_open_volume(c->bs, c->our_dev, &c->root);
+    return KAM_EFI_ERROR(s) || !c->root ? KAM_EFI_NOT_FOUND : KAM_EFI_SUCCESS;
 }
 
 /* UEFI entry point: the linker script makes this symbol the entry. */
 kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
-    kam_boot_services_t *bs;
-    kam_file_proto_t *root = 0;
-    kam_loaded_image_t *li = 0;
-    kam_handle_t our_dev = 0;
-    kam_usize count = 0;
-    kam_usize timeout = 5;
-    kam_usize def = 0;
+    kam_ctx_t c;
     kam_usize sel;
-    kam_usize nscan, i;
-    kam_status_t s;
-    kam_handle_t sel_dev = 0;
 
     if (!st || !st->con_out || !st->boot)
         return KAM_EFI_UNSUPPORTED;
-    bs = st->boot;
+    c.image = image;
+    c.st = st;
+    c.bs = st->boot;
+    c.our_dev = 0;
+    c.root = 0;
     kam_log_init(st);
 
     /* No screen clear: ClearScreen is optional on some firmware. */
     kam_log("KAM " KAM_ARCH_NAME "\n");
-
-    if (KAM_EFI_ERROR(kam_fs_open_root(bs, image, &root)) || !root) {
+    if (KAM_EFI_ERROR(kam_open_self(&c))) {
         kam_log("KAM: no volume\n");
         return KAM_EFI_NOT_FOUND;
     }
-    if (!KAM_EFI_ERROR(
-            bs->handle_proto(image, &KAM_GUID_LOADED_IMAGE, (void **)&li)) &&
-        li)
-        our_dev = li->dev_handle;
-    kam_win_probe(st, root);
-
-    /* Static config first: KAM/KAM.INI. Missing file = dynamic only. */
-    kam_cfg.count = 0;
-    kam_cfg.timeout = 5;
-    kam_cfg.def = 0;
-    kam_cfg.has_pw = 0;
-    {
-        kam_u8 *cfg = 0;
-        kam_usize cfg_size = 0;
-        if (!KAM_EFI_ERROR(kam_read_file(bs, root, KAM_INI_PATH, &cfg,
-                                         &cfg_size)) &&
-            cfg_size <= 8192) {
-            kam_config_parse(cfg, cfg_size, &kam_cfg);
-            kam_log("KAM: config entries: ");
-            kam_put_u64(st, (kam_u64)kam_cfg.count);
-            kam_log("\n");
-        }
-    }
-    count = kam_cfg.count;
-    timeout = kam_cfg.timeout;
-    def = kam_cfg.def;
-
-    /* Append scanned files not already listed. Volumes compare by device
-     * handle (config entries with dev 0 mean our own volume); the numeric
-     * vol tag is scan-order-dependent and only for display. */
-    nscan = kam_scan_all(bs, image, kam_scanout, KAM_SCAN_MAX);
-    for (i = 0; i < nscan && count < KAM_SCAN_MAX; i++) {
-        kam_usize j;
-        int dup = 0;
-        for (j = 0; j < count; j++) {
-            kam_handle_t cfg_dev = kam_cfg.entries[j].dev
-                                       ? kam_cfg.entries[j].dev
-                                       : our_dev;
-            if (kam_scanout[i].dev == cfg_dev &&
-                kam_path_eq(kam_scanout[i].path, kam_cfg.entries[j].path)) {
-                dup = 1;
-                break;
-            }
-        }
-        if (!dup) {
-            /* Field copy: no memcpy in freestanding. */
-            kam_usize f;
-            kam_cfg.entries[count].kind = kam_scanout[i].kind;
-            kam_cfg.entries[count].dev = kam_scanout[i].dev;
-            kam_cfg.entries[count].vol = kam_scanout[i].vol;
-            for (f = 0; f < KAM_PATH_CHARS; f++) {
-                kam_cfg.entries[count].path[f] = kam_scanout[i].path[f];
-                kam_cfg.entries[count].initrd[f] = kam_scanout[i].initrd[f];
-            }
-            for (f = 0; f < KAM_LABEL_CHARS; f++)
-                kam_cfg.entries[count].label[f] = kam_scanout[i].label[f];
-            for (f = 0; f < 128; f++)
-                kam_cfg.entries[count].cmdline[f] = kam_scanout[i].cmdline[f];
-            count++;
-        }
-    }
-    if (count == 0) {
+    kam_win_probe(c.root);
+    kam_load_config(&c);
+    kam_merge_scan(&c);
+    if (kam_cfg.count == 0) {
         kam_log("KAM: nothing bootable found\n");
         return KAM_EFI_NOT_FOUND;
     }
-    sel = kam_menu(st, count, timeout, def);
+    sel = kam_menu(st, kam_cfg.count, kam_cfg.timeout, kam_cfg.def);
     kam_password_gate(st);
-    sel_dev = kam_cfg.entries[sel].dev ? kam_cfg.entries[sel].dev : our_dev;
-    if (sel_dev && sel_dev != our_dev) {
-        kam_file_proto_t *eroot = 0;
-        if (KAM_EFI_ERROR(kam_fs_open_volume(bs, sel_dev, &eroot)) ||
-            !eroot) {
-            kam_log("KAM: volume unavailable\n");
-            return KAM_EFI_NOT_FOUND;
-        }
-        root = eroot;
-    }
-    if (kam_cfg.entries[sel].kind == KAM_ENTRY_ELF)
-        return kam_boot_elf(image, st, root, kam_cfg.entries[sel].path);
-    if (kam_cfg.entries[sel].kind == KAM_ENTRY_LINUX) {
-        kam_u8 *img = 0, *ird = 0;
-        kam_usize isize = 0, rsize = 0;
-        kam_usize key = 0;
-        kam_u64 img_addr = 0, ird_addr = 0, params_addr = 0;
-        const char *cmd;
-        int bz;
-        kam_log("KAM: direct linux boot\n");
-        bz = kam_bz_claim(bs, &img_addr, &ird_addr, &params_addr);
-        if (bz <= 0) {
-            kam_log("KAM: bzImage claim failed stage ");
-            kam_put_u64(st, (kam_u64)(kam_u32)(-bz));
-            kam_log(" status ");
-            kam_put_hex(st, (kam_u64)kam_bz_last_status);
-            kam_log(" want ");
-            kam_put_hex(st, kam_bz_last_want);
-            kam_log("\n");
-            return KAM_EFI_DEVICE_ERROR;
-        }
-        if (KAM_EFI_ERROR(kam_fill_map(st, &key))) {
-            kam_log("KAM: GetMemoryMap failed\n");
-            return KAM_EFI_DEVICE_ERROR;
-        }
-        if (KAM_EFI_ERROR(
-                kam_read_file(bs, root, kam_cfg.entries[sel].path, &img,
-                              &isize))) {
-            kam_log("KAM: kernel file missing\n");
-            return KAM_EFI_NOT_FOUND;
-        }
-        if (kam_cfg.entries[sel].initrd[0] &&
-            KAM_EFI_ERROR(kam_read_file(bs, root, kam_cfg.entries[sel].initrd,
-                                         &ird, &rsize))) {
-            kam_log("KAM: initrd file missing\n");
-            return KAM_EFI_NOT_FOUND;
-        }
-        cmd = kam_cfg.entries[sel].cmdline[0] ? kam_cfg.entries[sel].cmdline
-                                          : "kam-test";
-        kam_log("KAM: jumping to bzImage.\n");
-        kam_log_flush(bs, root);
-        bz = kam_bz_boot(bs, img, isize, ird, rsize, cmd, &kam_map,
-                         img_addr, ird_addr, params_addr);
-        if (bz <= 0) {
-            kam_log("KAM: bzImage refused stage ");
-            kam_put_u64(st, (kam_u64)(kam_u32)(-bz));
-            kam_log("\n");
-            return KAM_EFI_UNSUPPORTED;
-        }
-        return KAM_EFI_SUCCESS;
-    }
-    if (kam_cfg.entries[sel].kind == KAM_ENTRY_ISO) {
-        kam_log("KAM: probing ");
-        kam_put_path(st, kam_cfg.entries[sel].path);
-        kam_log("\n");
-        s = kam_boot_iso(root, kam_cfg.entries[sel].path);
-        kam_log("KAM: iso probe returned\n");
-        kam_log_flush(bs, root);
-        return s;
-    }
-    kam_log("KAM: chainloading ");
-    kam_put_path(st, kam_cfg.entries[sel].path);
-    kam_log("\n");
-    s = kam_chainload(bs, image, sel_dev ? sel_dev : our_dev,
-                      kam_cfg.entries[sel].path);
-    kam_log("KAM: chainload returned\n");
-    kam_log_flush(bs, root);
-    return s;
+    return kam_boot_entry(&c, &kam_cfg.entries[sel]);
 }
