@@ -30,7 +30,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -39,7 +39,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-linux-x64 test-gop-x64 test-cd-bios test-cd-efi test-usb-bios \
   test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 \
   test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit \
-  test-bios-badaddr \
+  test-bios-badaddr test-bios-bigmap \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64
@@ -703,3 +703,17 @@ test-bios-32bit: bios-img
 
 clean:
 	rm -rf $(BUILD)
+# A memory map with more entries than fit stops the boot: this loader has
+# room for two, and the BIOS of the test machine reports more.
+$(BUILD)/bios_smallmap.img: bios-img
+	nasm -f bin -DE820_MAX=2 src/bios/stage2.asm -o $(BUILD)/tramp_smallmap.bin
+	cp $(BUILD)/bios.img $@
+	dd if=$(BUILD)/tramp_smallmap.bin of=$@ bs=512 seek=1 conv=notrunc status=none
+
+test-bios-bigmap: $(BUILD)/bios_smallmap.img
+	python3 tools/drive_boot.py $(BUILD)/test_bios_bigmap.log 20 \
+	  'memory map has too many ranges' '' 1 -- \
+	  qemu-system-x86_64 -drive format=raw,file=$(BUILD)/bios_smallmap.img \
+	  -nographic -net none
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_bigmap.log
+

@@ -9,7 +9,9 @@ BITS 16
 ORG 0x8000
 
 %define E820_BASE  0x5000
+%ifndef E820_MAX             ; the tests build a loader with a tiny map
 %define E820_MAX   64
+%endif
 %define PML4_BASE  0x10000
 %define STACK64    0x90000
 %define PAYLOAD    0x8800
@@ -39,6 +41,8 @@ entry:
     call puts16
 
     call e820_probe
+    mov si, msg_bigmap
+    jc fail16
     mov si, msg_e820
     call puts16
 
@@ -195,7 +199,9 @@ a20_enable:
 .done:
     ret
 
-; Fill kam_memmap at 0x5000 via int 0x15 E820. Count -> [0x5000].
+; Fill kam_memmap at 0x5000 via int 0x15 E820. Count -> [0x5000]. CF = 1
+; when the BIOS has more entries than fit: a kernel must never get a part
+; of the map. The entry too many lands behind the table, in free memory.
 e820_probe:
     pushad
     push es
@@ -215,14 +221,19 @@ e820_probe:
     jne .done
     cmp ecx, 20
     jb .cont
+    cmp dword [es:E820_BASE], E820_MAX
+    jae .full
     add di, 24
     inc dword [es:E820_BASE]
-    cmp dword [es:E820_BASE], E820_MAX
-    jae .done
 .cont:
     test ebx, ebx
     jnz .next
 .done:
+    clc
+    jmp .out
+.full:
+    stc
+.out:
     pop es
     popad
     ret
@@ -318,6 +329,7 @@ gdt_ptr:
 msg_stage2: db 'KAM stage2', 10, 0
 msg_no64:   db 'KAM: no 64-bit CPU, halting', 10, 0
 msg_noa20:  db 'KAM: A20 stays off, halting', 10, 0
+msg_bigmap: db 'KAM: memory map has too many ranges, halting', 10, 0
 msg_a20:    db 'A20 OK', 10, 0
 msg_e820:   db 'E820 done', 10, 0
 msg_long:   db 'Entering long mode', 10, 0
