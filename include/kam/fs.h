@@ -85,6 +85,19 @@ typedef struct kam_ext {
     kam_u32 backup[2]; /* groups with a superblock copy (sparse_super2) */
 } kam_ext_t;
 
+typedef struct kam_xfs {
+    kam_u64 blocks;
+    kam_u32 block; /* bytes */
+    kam_u32 groups;
+    kam_u32 group_blocks;
+    kam_u32 group_log; /* bits of a block number inside of a group */
+    kam_u32 inode_bytes;
+    kam_u32 inode_log; /* bits of an inode number inside of a block */
+    kam_u32 dir_bytes; /* of a directory block */
+    kam_u32 ftype;     /* 1 = directory entries have a type byte */
+    int v5;
+} kam_xfs_t;
+
 struct kam_fs {
     kam_blk_t *blk;
     const kam_fs_ops_t *ops;
@@ -96,6 +109,7 @@ struct kam_fs {
     union {
         kam_fat_t fat;
         kam_ext_t ext;
+        kam_xfs_t xfs;
     } u;
     kam_dirent_t entry;     /* work space of kam_fs_find */
     char path[KAM_FS_PATH];
@@ -135,6 +149,26 @@ int kam_utf8(char *dst, kam_usize cap, const kam_char16 *src);
 /* The file systems. The caller cleared fs->u. */
 kam_fs_status_t kam_fat_mount(kam_fs_t *fs);
 kam_fs_status_t kam_ext_mount(kam_fs_t *fs);
+kam_fs_status_t kam_xfs_mount(kam_fs_t *fs);
+
+/* Blocks in a row: count of them from the disk block, 0 = a hole. */
+typedef struct kam_run {
+    kam_u64 block;
+    kam_u64 count;
+} kam_run_t;
+
+/* Where the block index of a file is, and how many follow it in a row. */
+typedef kam_fs_status_t (*kam_fs_map_fn)(kam_fs_t *fs, const kam_node_t *node,
+                                         kam_u64 index, kam_run_t *run);
+
+/* The read function of a file system with blocks of that many bytes. A hole
+ * reads as zeros. */
+kam_fs_status_t kam_fs_read_map(kam_fs_t *fs, kam_fs_map_fn map,
+                                kam_u32 block, const kam_node_t *node,
+                                kam_u64 at, kam_u8 *dst, kam_u64 n);
+
+/* The type in the mode of a Unix inode. */
+kam_node_type_t kam_mode_type(kam_u32 mode);
 
 /* Copy a disk label of n bytes that may end early in NUL or spaces. */
 void kam_fs_label(char *dst, const kam_u8 *src, kam_usize n);

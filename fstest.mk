@@ -152,5 +152,60 @@ test-bios-home: $(BIOS_PARTS) $(BUILD)/ext_bioshome.img \
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_home2.log
 	$(call bios_run,bios_home2,'KAM-KERNEL-OK',kamboot\r)
 
+# --- The other file systems, on images that Linux wrote (tests/mkfixtures.py).
+# UEFI: a Linux system with /vmlinuz and /initrd.img as links into /boot.
+# BIOS: the only \KAM is on that volume too, with a password.
+FS_BOOTS := xfs
+FS_UUID := 5c26993a-ac30-424a-9c4b-faec4434d234
+
+$(BUILD)/testcfg-fs.ini:
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 3' '[linux]' 'label Linux on another disk' \
+	  'volume $(FS_UUID)' 'path /vmlinuz' 'initrd /initrd.img' \
+	  'cmdline kam-test console=ttyS0' > $@
+
+$(BUILD)/fs_%_x64.img: tests/images/%-boot.img.xz $(BUILD)/vmlinuz-x64.bin \
+  $(BUILD)/kernel-x64.elf $(BUILD)/testpwd.ini
+	python3 -B tests/fill_image.py $< $@ vmlinuz=$(BUILD)/vmlinuz-x64.bin \
+	  KERNEL.ELF=$(BUILD)/kernel-x64.elf KAM.INI=$(BUILD)/testpwd.ini
+
+$(BUILD)/fs_%_aa64.img: tests/images/%-boot.img.xz $(BUILD)/vmlinuz-aa64.bin
+	python3 -B tests/fill_image.py $< $@ vmlinuz=$(BUILD)/vmlinuz-aa64.bin
+
+FS_QEMU_x64 = qemu-system-x86_64 -nographic -net none \
+	  -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW)
+FS_QEMU_aa64 = qemu-system-aarch64 -M virt -cpu cortex-a72 -nographic \
+	  -net none -device ramfb -bios $(QEMU_AA64_FW)
+
+# $(call fs_boot,ARCH,FILE SYSTEM)
+define fs_boot
+	python3 tools/mkesp.py --out $(BUILD)/esp_$(2)_$(1).img --force \
+	  --$(1) $(BUILD)/BOOT$(SB_ARCH_$(1)).EFI --startup-nsh --sectors 32768 \
+	  --extra $(BUILD)/testcfg-fs.ini:KAM/KAM.INI
+	python3 tools/addpart.py $(BUILD)/esp_$(2)_$(1).img $(BUILD)/fs_$(2)_$(1).img
+	python3 tools/expect_boot.py $(BUILD)/test_$(2)_$(1).log 90 \
+	  'Booting 1 in' '' KAM-LINUX-OK -- $(FS_QEMU_$(1)) \
+	  -drive format=raw,file=$(BUILD)/esp_$(2)_$(1).img
+
+endef
+
+test-fsboot-x64: $(FS_BOOTS:%=$(BUILD)/fs_%_x64.img)
+test-fsboot-aa64: $(FS_BOOTS:%=$(BUILD)/fs_%_aa64.img)
+test-fsboot-x64 test-fsboot-aa64: test-fsboot-%: uefi-% $(BUILD)/testcfg-fs.ini
+	$(foreach f,$(FS_BOOTS),$(call fs_boot,$*,$(f)))
+
+define bios_fs_boot
+	$(call bios_disk,bios_$(1),--extra $(BUILD)/kernel-x64.elf:KERNEL.ELF)
+	python3 tools/addpart.py $(BUILD)/bios_$(1).img $(BUILD)/fs_$(1)_x64.img
+	$(call bios_run,bios_$(1),'KAM-KERNEL-OK',kamboot\r)
+	$(call bios_run,bios_$(1),'access denied',wrong\r)
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_$(1).log
+
+endef
+
+test-bios-fsboot: $(BIOS_PARTS) $(FS_BOOTS:%=$(BUILD)/fs_%_x64.img)
+	$(foreach f,$(FS_BOOTS),$(call bios_fs_boot,$(f)))
+
+.PHONY: test-fsboot-x64 test-fsboot-aa64 test-bios-fsboot
 .PHONY: test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-bios-cfgvol test-bios-home

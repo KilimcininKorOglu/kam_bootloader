@@ -7,13 +7,17 @@ and link has to match the directory. Then the image is damaged at random.
 Usage: test_fs.py FSCHECK MKE2FS
 """
 import hashlib
+import lzma
 import os
+import re
 import random
 import subprocess
 import sys
 import tempfile
 import unittest
 from typing import Dict, List
+
+import fixture_tree
 
 FSCHECK = MKE2FS = ''
 FUZZ_RUNS = 3000
@@ -307,6 +311,128 @@ def make_small(root: str) -> None:
     for i in range(20):
         write(root, f'many/file-{i}', b'')
     os.symlink('vmlinuz', os.path.join(root, 'link'))
+
+
+class FixtureTest(unittest.TestCase):
+    """Images that Linux wrote (tests/mkfixtures.py)."""
+    tmp: 'tempfile.TemporaryDirectory[str]'
+    trees: Dict[str, str]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.trees = {}
+        for name, make in fixture_tree.TREES.items():
+            cls.trees[name] = os.path.join(cls.tmp.name, name)
+            os.mkdir(cls.trees[name])
+            make(cls.trees[name])
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def image(self, name: str) -> str:
+        path = os.path.join(self.tmp.name, name + '.img')
+        with lzma.open(os.path.join(ROOT, 'tests/images', name + '.img.xz')
+                       ) as src, open(path, 'wb') as dst:
+            dst.write(src.read())
+        self.addCleanup(os.remove, path)
+        return path
+
+    def check(self, name: str, tree: str, first: str) -> str:
+        img = self.image(name)
+        r = fscheck(img)
+        self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-2000:])
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], 'mount ' + first)
+        self.assertEqual(sorted(lines[1:]), expected(self.trees[tree]))
+        return img
+
+    def fuzz(self, img: str, runs: int = FUZZ_RUNS) -> None:
+        r = fscheck(img, 'fuzz', '1', str(runs))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
+        self.assertNotIn(' 0 mounted', r.stdout)
+
+    def holds(self, img: str, *magics: bytes) -> None:
+        """The image has the structures that the test is about."""
+        with open(img, 'rb') as f:
+            data = f.read()
+        starts = {data[i:i + 4] for i in range(0, len(data), 512)}
+        for magic in magics:
+            self.assertIn(magic, starts)
+
+
+class XfsTest(FixtureTest):
+    FIRST = 'xfs uuid=5c26993a-ac30-424a-9c4b-faec4434d234 label=my label'
+
+    def test_v5(self) -> None:
+        img = self.check('xfs-v5', 'full', self.FIRST)
+        # Extent tree, directory of one block and of many, long link.
+        self.holds(img, b'BMA3', b'XDB3', b'XDD3', b'XSLM')
+
+    def test_v5_small_blocks(self) -> None:
+        self.check('xfs-1k', 'full', self.FIRST)
+
+    def test_v5_large_directory_blocks(self) -> None:
+        self.check('xfs-dir64k', 'full', self.FIRST)
+
+    def test_v4(self) -> None:
+        img = self.check('xfs-v4', 'full', self.FIRST)
+        self.holds(img, b'BMAP', b'XD2B', b'XD2D')
+
+    def test_v4_small_blocks(self) -> None:
+        self.check('xfs-v4-512', 'full', self.FIRST)
+
+    def test_paths(self) -> None:
+        img = self.image('xfs-v5')
+        one = hashlib.sha256(b'x').hexdigest()
+        for path, want in (
+                ('/dir/../longer', f'F /dir/../longer 1 {one} 0'),
+                ('/BOOT/one', 'status 1'), ('/circle', 'status 2')):
+            r = fscheck(img, 'find', path)
+            self.assertEqual(r.stdout.splitlines()[1:], [want], path)
+
+    def test_no_write(self) -> None:
+        """The journal may hold a newer copy of any block."""
+        r = fscheck(self.image('xfs-v5'), 'where', '/boot/vmlinuz-6.12.1')
+        self.assertEqual(r.stdout.splitlines()[1:], ['status 3'])
+
+    def test_refused(self) -> None:
+        """needs repair, and a feature that nobody has defined."""
+        img = self.image('xfs-small')
+        for bit in (0x10, 0x80000000):
+            with open(img, 'r+b') as f:
+                f.seek(216)
+                f.write(bit.to_bytes(4, 'big'))
+            self.assertEqual(fscheck(img).stdout, 'mount 3\n')
+
+    def test_large_inode_numbers(self) -> None:
+        """Volumes above 1TB have inode numbers of 8 bytes in the short
+        directories. The numbers here are small, written in the long form."""
+        img = self.check('xfs-small4', 'small', self.FIRST)
+        before = fscheck(img).stdout
+        with open(img, 'r+b') as f:
+            data = f.read()
+            # The journal has a copy of the entry too, but not behind an inode.
+            # Before the name: count, count of long numbers, parent, length,
+            # tag.
+            names = [m.start() for m in re.finditer(b'a[.]conf', data)
+                     if data[m.start() - 109:m.start() - 107] == b'IN']
+            self.assertEqual(len(names), 1)
+            name = names[0]
+            at = name - 9
+            self.assertEqual(data[at:at + 2], b'\x01\x00')
+            new = (b'\x01\x01' + bytes(4) + data[at + 2:at + 6] +
+                   data[at + 6:name + 7] + bytes(4) + data[name + 7:name + 11])
+            f.seek(at)
+            f.write(new)
+            f.seek(at - 100 + 56)
+            f.write(len(new).to_bytes(8, 'big'))
+        self.assertEqual(fscheck(img).stdout, before)
+
+    def test_damaged(self) -> None:
+        self.fuzz(self.check('xfs-small', 'small', self.FIRST))
+        self.fuzz(self.check('xfs-small4', 'small', self.FIRST))
 
 
 if __name__ == '__main__':

@@ -101,19 +101,6 @@ static int kam_ext_sane(const kam_ext_t *e, kam_u64 bytes) {
 
 /* ---------------- inodes ---------------- */
 
-static kam_node_type_t kam_mode_type(kam_u32 mode) {
-    switch (mode & 0xF000u) {
-    case 0x8000u:
-        return KAM_NODE_FILE;
-    case 0x4000u:
-        return KAM_NODE_DIR;
-    case 0xA000u:
-        return KAM_NODE_LINK;
-    default:
-        return KAM_NODE_OTHER;
-    }
-}
-
 /* Byte address of the inode, or 0. */
 static kam_u64 kam_inode_at(kam_fs_t *fs, kam_u64 number) {
     const kam_ext_t *e = &fs->u.ext;
@@ -149,12 +136,6 @@ static kam_fs_status_t kam_ext_stat(kam_fs_t *fs, kam_node_t *node) {
 }
 
 /* ---------------- block maps ---------------- */
-
-/* Blocks in a row: count of them from the disk block, 0 = a hole. */
-typedef struct kam_run {
-    kam_u64 block;
-    kam_u64 count;
-} kam_run_t;
 
 /* Last record of an extent node that starts at or before want. 0 = none. */
 static int kam_extent_pick(kam_fs_t *fs, kam_u64 at, kam_u32 entries,
@@ -312,41 +293,13 @@ static int kam_is_fast_link(const kam_node_t *node) {
            !(node->flags & (KAM_EXT_EXTENTS | KAM_EXT_ENCRYPT));
 }
 
-/* A run of blocks to dst. A hole reads as zeros. */
-static int kam_ext_copy(kam_fs_t *fs, const kam_run_t *run, kam_u64 in,
-                        kam_u8 *dst, kam_u64 n) {
-    kam_u64 i;
-    if (run->block)
-        return kam_blk_read(fs->blk, run->block * fs->u.ext.block + in, dst,
-                            n);
-    for (i = 0; i < n; i++)
-        dst[i] = 0;
-    return 0;
-}
-
 static kam_fs_status_t kam_ext_read(kam_fs_t *fs, const kam_node_t *node,
                                     kam_u64 at, kam_u8 *dst, kam_u64 n) {
-    const kam_u32 size = fs->u.ext.block;
     if (kam_is_fast_link(node))
         return kam_blk_read(fs->blk, node->at + at, dst, n) ? KAM_FS_BROKEN
                                                             : KAM_FS_OK;
-    while (n > 0) {
-        kam_u64 in = at % size;
-        kam_u64 now;
-        kam_run_t run;
-        kam_fs_status_t s = kam_ext_map(fs, node, at / size, &run);
-        if (s != KAM_FS_OK)
-            return s;
-        now = run.count * size - in;
-        if (now > n)
-            now = n;
-        if (kam_ext_copy(fs, &run, in, dst, now))
-            return KAM_FS_BROKEN;
-        dst += now;
-        at += now;
-        n -= now;
-    }
-    return KAM_FS_OK;
+    return kam_fs_read_map(fs, kam_ext_map, fs->u.ext.block, node, at, dst,
+                           n);
 }
 
 /* A hole or a block that was never written has no data to replace. */

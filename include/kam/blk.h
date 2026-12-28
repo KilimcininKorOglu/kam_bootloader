@@ -39,6 +39,18 @@ static inline kam_u32 kam_le32(const kam_u8 *p) {
     return kam_le16(p) | (kam_le16(p + 2) << 16);
 }
 
+static inline kam_u32 kam_be16(const kam_u8 *p) {
+    return ((kam_u32)p[0] << 8) | (kam_u32)p[1];
+}
+
+static inline kam_u32 kam_be32(const kam_u8 *p) {
+    return (kam_be16(p) << 16) | kam_be16(p + 2);
+}
+
+static inline kam_u64 kam_be64(const kam_u8 *p) {
+    return ((kam_u64)kam_be32(p) << 32) | kam_be32(p + 4);
+}
+
 static inline kam_u64 kam_le64(const kam_u8 *p) {
     return kam_le32(p) | ((kam_u64)kam_le32(p + 4) << 32);
 }

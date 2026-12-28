@@ -119,8 +119,8 @@ int kam_fs_is(const kam_fs_t *fs, const char *want) {
 /* ---------------- volume ---------------- */
 
 kam_fs_status_t kam_fs_mount(kam_fs_t *fs, kam_blk_t *b) {
-    static kam_fs_status_t (*const mount[])(kam_fs_t *) = {kam_ext_mount,
-                                                           kam_fat_mount};
+    static kam_fs_status_t (*const mount[])(kam_fs_t *) = {
+        kam_ext_mount, kam_xfs_mount, kam_fat_mount};
     kam_usize i, k;
     for (i = 0; i < sizeof(mount) / sizeof(mount[0]); i++) {
         kam_fs_status_t s;
@@ -154,6 +154,51 @@ kam_fs_status_t kam_fs_read(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
     return n ? fs->ops->read(fs, node, at, (kam_u8 *)dst, n) : KAM_FS_OK;
 }
 
+kam_node_type_t kam_mode_type(kam_u32 mode) {
+    switch (mode & 0xF000u) {
+    case 0x8000u:
+        return KAM_NODE_FILE;
+    case 0x4000u:
+        return KAM_NODE_DIR;
+    case 0xA000u:
+        return KAM_NODE_LINK;
+    default:
+        return KAM_NODE_OTHER;
+    }
+}
+
+/* A run of blocks to dst. */
+static int kam_fs_copy(kam_fs_t *fs, kam_u64 byte, kam_u8 *dst, kam_u64 n) {
+    kam_u64 i;
+    if (byte)
+        return kam_blk_read(fs->blk, byte, dst, n);
+    for (i = 0; i < n; i++)
+        dst[i] = 0;
+    return 0;
+}
+
+kam_fs_status_t kam_fs_read_map(kam_fs_t *fs, kam_fs_map_fn map,
+                                kam_u32 block, const kam_node_t *node,
+                                kam_u64 at, kam_u8 *dst, kam_u64 n) {
+    while (n > 0) {
+        kam_u64 in = at % block;
+        kam_u64 now;
+        kam_run_t run;
+        kam_fs_status_t s = map(fs, node, at / block, &run);
+        if (s != KAM_FS_OK)
+            return s;
+        now = run.count * block - in;
+        if (now > n)
+            now = n;
+        if (kam_fs_copy(fs, run.block ? run.block * block + in : 0, dst, now))
+            return KAM_FS_BROKEN;
+        dst += now;
+        at += now;
+        n -= now;
+    }
+    return KAM_FS_OK;
+}
+
 kam_fs_status_t kam_fs_where(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
                              kam_u64 *lba) {
     kam_u64 byte = 0;
@@ -172,8 +217,8 @@ kam_fs_status_t kam_fs_where(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
 
 /* ---------------- paths ---------------- */
 
-/* Directories from the start of a path down to the current one: only FAT
- * and ext store "..". */
+/* Directories from the start of a path down to the current one: not every
+ * file system stores "..". */
 typedef struct kam_trail {
     kam_node_t node[KAM_DEPTH_MAX];
     kam_usize depth; /* index of the current node */
