@@ -54,5 +54,9 @@ test-bios-theme: $(BIOS_PARTS) $(BUILD)/testcfg-theme.ini $(BUILD)/logo.bmp
 	  $(THEME_NEAREST) -- qemu-system-x86_64 \
 	  -drive format=raw,file=$(BUILD)/bios_theme.img -display none \
 	  -serial stdio -monitor none -net none
+	python3 tests/vga_cursor.py $(BUILD)/test_bios_cursor.log 10 -- \
+	  qemu-system-x86_64 \
+	  -drive format=raw,file=$(BUILD)/bios_theme.img -display none \
+	  -serial stdio -monitor none -net none
 
 .PHONY: test-theme-x64 test-theme-aa64 test-bios-theme

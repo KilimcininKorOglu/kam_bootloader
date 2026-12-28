@@ -329,6 +329,7 @@ static kam_u8 kam_last_second;
 static void kam_scr_clear(void *ctx) {
     (void)ctx;
     kam_vga_attr = kam_theme_attr(&kam_cfg.theme, 0);
+    kam_cons_cursor(KAM_VGA_ROWS, 0); /* only the editor shows it */
     kam_cons_clear();
 }
 
