@@ -39,6 +39,27 @@ static inline int kam_devpath_names(const kam_u8 *path, const kam_u16 *file) {
     return *file == 0;
 }
 
+/* The first file path node of path names a file in the directory of file,
+ * which has '\' before every name. */
+static inline int kam_devpath_beside(const kam_u8 *path, const kam_u16 *file) {
+    kam_usize len = kam_devpath_len(path), off = 0, end, dir = 0, i;
+    while (off < len && (path[off] != 4 || path[off + 1] != 4))
+        off += (kam_usize)path[off + 2] | ((kam_usize)path[off + 3] << 8);
+    if (off >= len)
+        return 0;
+    end = off + ((kam_usize)path[off + 2] | ((kam_usize)path[off + 3] << 8));
+    for (i = 0; file[i]; i++) {
+        if (file[i] == '\\')
+            dir = i + 1;
+    }
+    for (i = 0, off += 4; off + 1 < end; i++, off += 2) {
+        kam_u16 c = (kam_u16)(path[off] | (path[off + 1] << 8));
+        if (i < dir ? kam_fold(c) != kam_fold(file[i]) : c == '\\')
+            return 0;
+    }
+    return i > dir;
+}
+
 /* Bytes of the nodes that name the whole disk: up to the partition node
  * (type 4, subtype 1 on a disk or 2 on a CD). */
 static inline kam_usize kam_devpath_disk(const kam_u8 *p) {

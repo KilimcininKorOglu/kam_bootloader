@@ -157,6 +157,7 @@ piksellerini doğrular.
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`    | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                         |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit` | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                  |
 | `test-editpwd-x64`, `test-editpwd-aa64`             | Parola düzenleyiciden önce sorulur ve tek açılış için geçerlidir                                                                                   |
+| `test-installed-x64`                                | KAM, Linux kurulu bir diskin ESP'sinde kendi shim'inin yanında: menüde yalnızca başka sistem başlatan programlar görünür                           |
 | `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 Üç hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar

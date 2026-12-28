@@ -46,7 +46,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-bios-linux test-bios-badlinux \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
-  test-bios-edit \
+  test-bios-edit test-installed-x64 \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -960,6 +960,7 @@ include secboot.mk
 include fstest.mk
 include blstest.mk
 include edittest.mk
+include insttest.mk
 
 clean:
 	rm -rf $(BUILD)

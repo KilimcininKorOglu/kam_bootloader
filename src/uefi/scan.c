@@ -51,6 +51,14 @@ static int kam_tail_eq(const kam_char16 *name, const char *tail) {
     return 1;
 }
 
+/* The whole name, in any case. want is upper case. */
+static int kam_path_is(const kam_char16 *name, const char *want) {
+    kam_usize n = 0;
+    while (want[n])
+        n++;
+    return kam_strlen16(name) == n && kam_tail_eq(name, want);
+}
+
 kam_status_t kam_fs_open_volume(kam_boot_services_t *bs, kam_handle_t dev,
                                 kam_file_proto_t **root_out) {
     kam_fs_proto_t *fs = 0;
@@ -78,19 +86,24 @@ static int kam_join(kam_char16 *dst, const kam_char16 *prefix,
     return 1;
 }
 
+/* The key manager of shim, and its program that writes boot entries into
+ * the firmware settings. Neither starts a system. */
+static int kam_shim_helper(const kam_char16 *name) {
+    return kam_path_is(name, "MMX64.EFI") || kam_path_is(name, "MMAA64.EFI") ||
+           kam_path_is(name, "FBX64.EFI") || kam_path_is(name, "FBAA64.EFI");
+}
+
 /* Which kind the current pass wants this file as. 0 = skip it. */
 static int kam_scan_wants(const kam_scan_job_t *j, const kam_char16 *name,
                           kam_entry_kind_t *kind) {
     /* The whole name: OLDKERNEL.ELF must not become the default entry. */
-    int kernel = kam_strlen16(name) == 10 && kam_tail_eq(name, "KERNEL.ELF");
+    int kernel = kam_path_is(name, "KERNEL.ELF");
     int efi = kam_tail_eq(name, ".EFI");
     /* On our own volume the default loader is this program, or shim that
-     * starts it, and MM*.EFI is shim's key manager. On another volume the
-     * default loader starts that system. */
-    int self = j->own && (kam_tail_eq(name, "BOOTX64.EFI") ||
-                          kam_tail_eq(name, "BOOTAA64.EFI") ||
-                          kam_tail_eq(name, "MMX64.EFI") ||
-                          kam_tail_eq(name, "MMAA64.EFI"));
+     * starts it. On another volume the default loader starts that system. */
+    int self = kam_shim_helper(name) ||
+               (j->own && (kam_tail_eq(name, "BOOTX64.EFI") ||
+                           kam_tail_eq(name, "BOOTAA64.EFI")));
     switch (j->pass) {
     case 0:
         *kind = KAM_ENTRY_ELF;
@@ -119,6 +132,15 @@ static int kam_scan_known(const kam_scan_job_t *j, const kam_char16 *path) {
     return 0;
 }
 
+/* The shim next to this program starts this program again. */
+static int kam_own_shim(const kam_scan_job_t *j, const kam_char16 *path,
+                        const kam_char16 *name) {
+    return j->own && j->own_path &&
+           (kam_path_is(name, "SHIMX64.EFI") ||
+            kam_path_is(name, "SHIMAA64.EFI")) &&
+           kam_devpath_beside(j->own_path, path);
+}
+
 static const char *kam_scan_label(kam_list_t *l, const kam_char16 *name) {
     kam_u8 label[KAM_LABEL_CHARS];
     kam_usize i;
@@ -133,7 +155,8 @@ static void kam_scan_add(kam_scan_job_t *j, const kam_char16 *prefix,
     const kam_char16 *path;
     const char *label;
     kam_entry_t *e;
-    if (!kam_join(full, prefix, name) || kam_scan_known(j, full))
+    if (!kam_join(full, prefix, name) || kam_scan_known(j, full) ||
+        kam_own_shim(j, full, name))
         return;
     path = kam_list_path(j->list, full, kam_strlen16(full));
     label = kam_scan_label(j->list, name);

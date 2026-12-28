@@ -890,6 +890,39 @@ static void test_devpath_names(void) {
     CHECK(!kam_devpath_names(path, self));
 }
 
+/* text as a file node and an end node. */
+static void file_devpath(kam_u8 *path, const char *text) {
+    kam_usize n = strlen(text) + 1, i;
+    path[0] = path[1] = 4;
+    path[2] = (kam_u8)(4 + n * 2);
+    path[3] = 0;
+    for (i = 0; i < n; i++) {
+        path[4 + i * 2] = (kam_u8)text[i];
+        path[5 + i * 2] = 0;
+    }
+    memcpy(path + 4 + n * 2, "\x7F\xFF\x04\x00", 4);
+}
+
+static int beside(const char *own, const char *file) {
+    static kam_u8 path[256];
+    kam_u16 wide[64];
+    kam_usize i;
+    file_devpath(path, own);
+    for (i = 0; i <= strlen(file); i++)
+        wide[i] = (kam_u8)file[i];
+    return kam_devpath_beside(path, wide);
+}
+
+static void test_devpath_beside(void) {
+    CHECK(beside("\\EFI\\KAM\\grubx64.efi", "\\efi\\kam\\shimx64.efi"));
+    CHECK(!beside("\\EFI\\KAM\\grubx64.efi", "\\EFI\\debian\\shimx64.efi"));
+    CHECK(!beside("\\EFI\\KAM\\grubx64.efi", "\\EFI\\KAMX\\shimx64.efi"));
+    CHECK(!beside("\\EFI\\KAM\\grubx64.efi", "\\EFI\\shimx64.efi"));
+    CHECK(!beside("\\EFI\\grubx64.efi", "\\EFI\\KAM\\shimx64.efi"));
+    CHECK(beside("\\a.efi", "\\b.efi"));
+    CHECK(!beside("", "\\b.efi"));
+}
+
 /* A sparse disk: sectors nobody wrote read as zero. */
 #define DISK_SLOTS 24
 #define VOL 2048u /* partition start */
@@ -1288,6 +1321,7 @@ static void test_memmap_top(void) {
 int main(void) {
     test_acpi();
     test_devpath_names();
+    test_devpath_beside();
     test_fat();
     test_mbr();
     test_gpt();
