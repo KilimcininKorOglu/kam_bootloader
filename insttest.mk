@@ -4,14 +4,16 @@
 # a copy of shim. Only the programs that lead to another system are in the
 # menu: the shim of the distribution, but neither the one that starts KAM
 # nor the helpers of shim, which change the boot entries of the firmware.
-$(BUILD)/startup-kam.nsh:
+$(BUILD)/STARTX64.EFI: src/uefi/start.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	printf '%s\r\n' 'fs0:\EFI\KAM\grubx64.efi' > $@
+	$(CC_X64) $(CFLAGS) src/uefi/start.c -o $(BUILD)/start_x64.o
+	$(LD_LLD) -flavor link -subsystem:efi_application -entry:start_main \
+	  -out:$@ $(BUILD)/start_x64.o
 
 $(BUILD)/esp_installed.img: uefi-x64 hello-x64 $(BUILD)/HELLO2X64.EFI \
-  $(BUILD)/startup-kam.nsh
+  $(BUILD)/STARTX64.EFI
 	python3 tools/mkesp.py --out $@ --force --sectors 32768 \
-	  --extra $(BUILD)/startup-kam.nsh:STARTUP.NSH \
+	  --x64 $(BUILD)/STARTX64.EFI \
 	  --extra $(BUILD)/BOOTX64.EFI:EFI/KAM/grubx64.efi \
 	  --extra $(BUILD)/HELLOX64.EFI:EFI/KAM/shimx64.efi \
 	  --extra $(BUILD)/HELLOX64.EFI:EFI/KAM/mmx64.efi \
