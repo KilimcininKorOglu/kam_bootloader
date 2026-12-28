@@ -13,6 +13,7 @@ AAVMF_SHA := fff3b064b429b0c5f84d896dda60ec96e5747b206b4012b8f870cf994789e792
 
 # shim-signed 1.51+16.1-2 and shim-helpers-*-signed 1+16.1+2 (MokManager).
 # snapshot.debian.org names a file by its SHA-1.
+SHIM_VERSION := 16.1
 SHIM_ID_x64 := 41c37e9daf9c9166ad3c98db4943f35b16e7ef77
 SHIM_SHA_x64 := 993868c31cca3eab054a0c51c124a4a8b3904f49fb002feb4b09cb9415200e74
 MOKM_ID_x64 := 114c51efcf48c1134c8401e880725b6d362fe801

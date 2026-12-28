@@ -44,4 +44,4 @@ fi
 /usr/lib/kam
 %{_sbindir}/kam-install
 %license /usr/share/doc/%{name}/copyright
-%license /usr/share/doc/%{name}/copyright.shim
+%license /usr/share/doc/%{name}/THIRD_PARTY_LICENSES.txt

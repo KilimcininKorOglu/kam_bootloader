@@ -64,6 +64,9 @@ fi
 """
 
 
+LICENSES = 'THIRD_PARTY_LICENSES.txt'  # from licenses.py
+
+
 class Item(NamedTuple):
     path: str
     mode: int
@@ -87,8 +90,8 @@ def payload(build: str) -> List[Item]:
     items += [Item(f'usr/lib/kam/shim/{n}.efi', 0o644,
                    read_file(build, 'shim', n + '.efi.signed'))
               for n in ('shimx64', 'mmx64', 'shimaa64', 'mmaa64')]
-    items.append(Item(f'usr/share/doc/{NAME}/copyright.shim', 0o644,
-                      read_file(build, 'shim', 'doc', 'copyright')))
+    items.append(Item(f'usr/share/doc/{NAME}/{LICENSES}', 0o644,
+                      read_file(build, LICENSES)))
     hook = read_file(ROOT, 'install', 'kernel-hook')
     items += [Item(h, 0o755, hook) for h in HOOKS]
     items.append(Item(f'usr/share/doc/{NAME}/copyright', 0o644,

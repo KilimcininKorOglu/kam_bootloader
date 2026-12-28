@@ -29,7 +29,7 @@ test-installed-x64: $(BUILD)/esp_installed.img
 # --- The installer, in a real Debian or Ubuntu. Not part of test-all, because it needs
 # a system image and packages (see tests/test_install.py):
 #   make test-install IMAGE=debian-13-genericcloud-amd64.raw PACKAGES=debs
-# CASES picks some of: mbr bios uefi refuse secboot.
+# CASES picks some of: mbr bios xfs lvm btrfs uefi refuse secboot.
 QEMU_X64_VARS ?= /opt/homebrew/share/qemu/edk2-i386-vars.fd
 test-install: packages-deb $(SHIM)/OVMF_VARS_4M.ms.fd
 	python3 tests/test_install.py --image $(IMAGE) --packages $(PACKAGES) \
@@ -37,11 +37,18 @@ test-install: packages-deb $(SHIM)/OVMF_VARS_4M.ms.fd
 	  --kam $(PKG)/kam-bootloader_$(VERSION)_all.deb --firmware $(QEMU_X64_FW) --vars $(QEMU_X64_VARS) \
 	  --e2fsprogs $(dir $(MKE2FS)) $(CASES)
 
+# --- The licence texts of the foreign code in a release. Publish the file
+# beside the images, the packages hold it.
+licenses: $(SHIM)/doc/copyright
+	python3 tools/licenses.py --out $(BUILD)/THIRD_PARTY_LICENSES.txt \
+	  --third-party third_party --add shim $(SHIM_VERSION) $<
+.PHONY: licenses
+
 # --- Packages for Linux: make packages VERSION=0.5. The rpm needs rpmbuild.
 VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | tr -d v)
 PKG := $(BUILD)/packages
 packages-deb: uefi-x64 uefi-aa64 $(BUILD)/mbr.bin $(BUILD)/stage2.bin \
-  $(SHIM)/shimx64.efi.signed $(SHIM)/shimaa64.efi.signed $(SHIM)/doc/copyright
+  $(SHIM)/shimx64.efi.signed $(SHIM)/shimaa64.efi.signed licenses
 	python3 tools/mkpkg.py --version $(VERSION) --build $(BUILD) --out $(PKG)
 
 packages: packages-deb
