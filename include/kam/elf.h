@@ -17,6 +17,14 @@
 #define KAM_ELF_TYPE_EXEC 2u
 #define KAM_ELF_PT_LOAD 1u
 #define KAM_ELF_MAXSEG 8u
+#define KAM_ELF_PAGE 4096u
+
+/* The only machine this build can run (EM_X86_64 / EM_AARCH64). */
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define KAM_ELF_MACHINE 183u
+#else
+#define KAM_ELF_MACHINE 62u
+#endif
 
 typedef struct kam_elf_hdr {
     kam_u8 ident[16];
@@ -56,66 +64,84 @@ typedef struct kam_seg {
 KAM_STATIC_ASSERT(sizeof(kam_elf_hdr_t) == 64, elf_hdr_size);
 KAM_STATIC_ASSERT(sizeof(kam_elf_phdr_t) == 56, elf_phdr_size);
 
+/* [off, off + len) lies inside [0, size). Cannot overflow. */
+static inline int kam_elf_inside(kam_u64 off, kam_u64 len, kam_u64 size) {
+    return off <= size && len <= size - off;
+}
+
+static inline int kam_elf_ident_ok(const kam_elf_hdr_t *h) {
+    return h->ident[0] == KAM_ELF_MAGIC0 && h->ident[1] == KAM_ELF_MAGIC1 &&
+           h->ident[2] == KAM_ELF_MAGIC2 && h->ident[3] == KAM_ELF_MAGIC3 &&
+           h->ident[4] == KAM_ELF_CLASS64 && h->ident[5] == KAM_ELF_DATA_LE;
+}
+
+static inline int kam_elf_header_ok(const kam_u8 *img, kam_usize img_size) {
+    const kam_elf_hdr_t *h = (const kam_elf_hdr_t *)img;
+    if (img_size < sizeof(kam_elf_hdr_t) || !kam_elf_ident_ok(h))
+        return 0;
+    return h->type == KAM_ELF_TYPE_EXEC && h->machine == KAM_ELF_MACHINE &&
+           h->phentsize == sizeof(kam_elf_phdr_t) &&
+           kam_elf_inside(h->phoff,
+                          (kam_u64)h->phnum * sizeof(kam_elf_phdr_t),
+                          img_size);
+}
+
+/* The memory range must end below the last page of the address space, so
+ * callers can round it up to a page. */
+static inline int kam_elf_segment_ok(const kam_elf_phdr_t *p,
+                                     kam_usize img_size) {
+    return p->paddr != 0 && p->filesz <= p->memsz &&
+           kam_elf_inside(p->offset, p->filesz, img_size) &&
+           kam_elf_inside(p->paddr, p->memsz, ~(kam_u64)0 - KAM_ELF_PAGE);
+}
+
+/* Commit order would silently let a later segment rewrite an earlier one. */
+static inline int kam_elf_overlaps(const kam_elf_phdr_t *p,
+                                   const kam_seg_t *segs, kam_usize n) {
+    kam_usize k;
+    for (k = 0; k < n; k++) {
+        if (p->paddr < segs[k].paddr + segs[k].memsz &&
+            segs[k].paddr < p->paddr + p->memsz)
+            return 1;
+    }
+    return 0;
+}
+
+/* Entry must land inside the file-backed part of a segment. */
+static inline int kam_elf_entry_ok(kam_u64 entry, const kam_seg_t *segs,
+                                   kam_usize n) {
+    kam_usize k;
+    for (k = 0; k < n; k++) {
+        if (entry >= segs[k].paddr && entry - segs[k].paddr < segs[k].filesz)
+            return 1;
+    }
+    return 0;
+}
+
 /* Validate image, fill segs, return entry point (0 = invalid). */
 static inline kam_u64 kam_elf_prepare(const kam_u8 *img, kam_usize img_size,
                                       kam_seg_t *segs, kam_usize *nseg_out) {
     const kam_elf_hdr_t *h = (const kam_elf_hdr_t *)img;
+    const kam_elf_phdr_t *p;
     kam_usize i, n = 0;
 
-    if (img_size < sizeof(kam_elf_hdr_t))
+    if (!kam_elf_header_ok(img, img_size))
         return 0;
-    if (h->ident[0] != KAM_ELF_MAGIC0 || h->ident[1] != KAM_ELF_MAGIC1 ||
-        h->ident[2] != KAM_ELF_MAGIC2 || h->ident[3] != KAM_ELF_MAGIC3)
-        return 0;
-    if (h->ident[4] != KAM_ELF_CLASS64 || h->ident[5] != KAM_ELF_DATA_LE)
-        return 0;
-    if (h->type != KAM_ELF_TYPE_EXEC || h->phentsize != sizeof(kam_elf_phdr_t))
-        return 0;
-    if (h->phoff + (kam_u64)h->phnum * sizeof(kam_elf_phdr_t) > img_size)
-        return 0;
-
-    for (i = 0; i < h->phnum; i++) {
-        const kam_elf_phdr_t *p =
-            (const kam_elf_phdr_t *)(img + h->phoff + i * sizeof(kam_elf_phdr_t));
-        kam_usize k;
+    p = (const kam_elf_phdr_t *)(img + h->phoff);
+    for (i = 0; i < h->phnum; i++, p++) {
         if (p->type != KAM_ELF_PT_LOAD)
             continue;
-        if (n >= KAM_ELF_MAXSEG || p->filesz > p->memsz)
+        if (n >= KAM_ELF_MAXSEG || !kam_elf_segment_ok(p, img_size) ||
+            kam_elf_overlaps(p, segs, n))
             return 0;
-        if (p->offset + p->filesz > img_size || p->paddr == 0)
-            return 0;
-        if (p->memsz > ~(kam_u64)0 - p->paddr)
-            return 0;
-        /* Segments must not overlap: commit order would silently let a
-         * later segment rewrite an earlier one. */
-        for (k = 0; k < n; k++) {
-            kam_u64 a0 = segs[k].paddr;
-            kam_u64 a1 = a0 + segs[k].memsz;
-            kam_u64 b0 = p->paddr;
-            kam_u64 b1 = b0 + p->memsz;
-            if (b0 < a1 && a0 < b1)
-                return 0;
-        }
         segs[n].paddr = p->paddr;
         segs[n].filesz = p->filesz;
         segs[n].memsz = p->memsz;
         segs[n].offset = p->offset;
         n++;
     }
-    if (n == 0 || h->entry == 0)
+    if (!kam_elf_entry_ok(h->entry, segs, n))
         return 0;
-    /* Entry must land inside the file-backed part of a segment. */
-    {
-        kam_usize k;
-        int ok = 0;
-        for (k = 0; k < n; k++) {
-            if (h->entry >= segs[k].paddr &&
-                h->entry < segs[k].paddr + segs[k].filesz)
-                ok = 1;
-        }
-        if (!ok)
-            return 0;
-    }
     *nseg_out = n;
     return h->entry;
 }

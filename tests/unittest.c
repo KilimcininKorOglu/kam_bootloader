@@ -81,6 +81,11 @@ static void elf_img(kam_u8 *b, kam_usize n, int good) {
     b[4] = 2;
     b[5] = 1;
     b[16] = 2; /* ET_EXEC */
+#if defined(__aarch64__)
+    b[18] = 183; /* EM_AARCH64 */
+#else
+    b[18] = 62; /* EM_X86_64 */
+#endif
     b[24] = 0x08; /* entry 0x100008: inside the LOAD segment */
     b[26] = 0x10;
     b[32] = 0x40; /* phoff */
@@ -151,6 +156,39 @@ static void test_elf(void) {
     img[160] = 16; /* memsz */
     nseg = 0;
     CHECK(kam_elf_prepare(img, sizeof(img), segs, &nseg) == 0);
+}
+
+static void elf_set64(kam_u8 *b, kam_u64 v) {
+    int i;
+    for (i = 0; i < 8; i++)
+        b[i] = (kam_u8)(v >> (8 * i));
+}
+
+static int elf_rejected(const kam_u8 *img, kam_usize size) {
+    kam_seg_t segs[KAM_ELF_MAXSEG];
+    kam_usize nseg = 77;
+    /* A refusal must leave the caller's count alone. */
+    return kam_elf_prepare(img, size, segs, &nseg) == 0 && nseg == 77;
+}
+
+/* A kernel file is untrusted: sums that wrap around 2^64 must not pass
+ * the bounds checks, and code for another machine must not start. */
+static void test_elf_hostile(void) {
+    kam_u8 img[256];
+
+    elf_img(img, sizeof(img), 1);
+    elf_set64(img + 72, ~(kam_u64)0 - 7); /* offset + filesz wraps to 8 */
+    CHECK(elf_rejected(img, sizeof(img)));
+    elf_img(img, sizeof(img), 1);
+    elf_set64(img + 32, ~(kam_u64)0 - 7); /* phoff + table wraps */
+    CHECK(elf_rejected(img, sizeof(img)));
+    elf_img(img, sizeof(img), 1);
+    elf_set64(img + 24, ~(kam_u64)0 - 1023); /* entry */
+    elf_set64(img + 88, ~(kam_u64)0 - 1023); /* paddr in the last page */
+    CHECK(elf_rejected(img, sizeof(img)));
+    elf_img(img, sizeof(img), 1);
+    img[18] = 243; /* EM_RISCV */
+    CHECK(elf_rejected(img, sizeof(img)));
 }
 
 static void test_config(void) {
@@ -336,6 +374,7 @@ int main(void) {
     test_console();
     test_sha();
     test_elf();
+    test_elf_hostile();
     test_config();
     test_iso();
     if (fails == 0)
