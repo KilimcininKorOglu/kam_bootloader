@@ -506,12 +506,14 @@ static const char *kam_boot_elf(const kam_entry_t *e, kam_fs_t *fs) {
 /* Only returns when the entry cannot start, with the reason. */
 static const char *kam_boot(const kam_entry_t *e) {
     kam_fs_t *fs;
+    kam_node_t f;
     if (e->kind != KAM_ENTRY_ELF && e->kind != KAM_ENTRY_LINUX)
         return "KAM: this entry needs UEFI";
     fs = kam_entry_volume(e);
     if (!fs)
         return "KAM: no such volume on the boot drive";
-    kam_remember_start(&kam_disk, e);
+    if (kam_fs_find(fs, e->path, &f) == KAM_FS_OK)
+        kam_remember_start(&kam_disk, e);
     return e->kind == KAM_ENTRY_LINUX ? kam_boot_linux(e, fs)
                                       : kam_boot_elf(e, fs);
 }

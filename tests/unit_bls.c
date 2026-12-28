@@ -9,6 +9,7 @@
 
 #include "kam/bls.h"
 #include "kam/pe.h"
+#include "kam/state.h"
 
 static int fails;
 
@@ -281,6 +282,54 @@ static void test_labels(void) {
     CHECK(strcmp(label(4), "only-name") == 0);
 }
 
+/* The ID of the entry with this file name, after the list is in order. */
+static void id_of(const char *name, kam_u8 *id) {
+    kam_usize i;
+    kam_bls_sort(&list, 0);
+    memset(id, 0, KAM_ID_BYTES);
+    for (i = 0; i < list.count; i++) {
+        kam_state_id(&list.entries[i], "disk", 4);
+        if (strcmp(list.entries[i].name, name) == 0)
+            memcpy(id, list.entries[i].id, KAM_ID_BYTES);
+    }
+}
+
+static int add_uki(const char *name, const char *path, const char *uname) {
+    static const char osrel[] = "ID=fedora\nPRETTY_NAME=\"Fedora\"\n";
+    return kam_uki_add(&src, name, path, (const kam_u8 *)osrel,
+                       sizeof(osrel) - 1, (const kam_u8 *)uname,
+                       strlen(uname));
+}
+
+/* A kernel update gives the old kernel another label and another place. It
+ * must stay the one that KAM remembers. */
+static void test_id_stays(void) {
+    static const kam_u8 none[KAM_ID_BYTES];
+    kam_u8 before[KAM_ID_BYTES], after[KAM_ID_BYTES];
+    reset();
+    CHECK(add("x-1.conf", "title Arch\nversion 1\nlinux /k1\n"));
+    id_of("x-1", before);
+    CHECK(strcmp(label(0), "Arch") == 0);
+    reset();
+    CHECK(add("x-1.conf", "title Arch\nversion 1\nlinux /k1\n"));
+    CHECK(add("x-2.conf", "title Arch\nversion 2\nlinux /k2\n"));
+    id_of("x-1", after);
+    CHECK(strcmp(label(1), "Arch (1)") == 0);
+    CHECK(memcmp(before, none, KAM_ID_BYTES) != 0);
+    CHECK(memcmp(before, after, KAM_ID_BYTES) == 0);
+
+    reset();
+    CHECK(add_uki("f-1.efi", "/EFI/Linux/f-1.efi", "1"));
+    id_of("f-1", before);
+    reset();
+    CHECK(add_uki("f-1.efi", "/EFI/Linux/f-1.efi", "1"));
+    CHECK(add_uki("f-2.efi", "/EFI/Linux/f-2.efi", "2"));
+    id_of("f-1", after);
+    CHECK(strcmp(label(1), "Fedora (1)") == 0);
+    CHECK(memcmp(before, none, KAM_ID_BYTES) != 0);
+    CHECK(memcmp(before, after, KAM_ID_BYTES) == 0);
+}
+
 /* ---------------- UAPI.5 ---------------- */
 
 static void test_uki(void) {
@@ -437,6 +486,7 @@ int main(void) {
     test_sort();
     test_foreign_last();
     test_labels();
+    test_id_stays();
     test_uki();
     test_pe();
     test_damaged_pe();

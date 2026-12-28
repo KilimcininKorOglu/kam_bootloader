@@ -6,7 +6,8 @@ STATE_ENTRIES := 'recovery kam-last' \
 	  '[linux]' 'label Broken' 'path \KAM\VMLINUZ' \
 	  'initrd \KAM\INITRD.IMG' 'cmdline kam-test console=ttyS0 wrong quiet' \
 	  '[linux]' 'label Good' 'path \KAM\VMLINUZ' \
-	  'initrd \KAM\INITRD.IMG' 'cmdline kam-test console=ttyS0'
+	  'initrd \KAM\INITRD.IMG' 'cmdline kam-test console=ttyS0' \
+	  '[linux]' 'label Gone' 'path \KAM\GONE'
 
 $(BUILD)/testcfg-state.ini:
 	@mkdir -p $(BUILD)
@@ -58,6 +59,28 @@ test-state-x64 test-state-aa64: test-state-%: uefi-% $(BUILD)/vmlinuz-%.bin \
 	grep -a -q -F "[previous] Good" $(BUILD)/test_state_$*_recovery.log
 	python3 tools/fatread.py $(BUILD)/esp_state_$*.img KAM/STATE \
 	  | cmp - $(BUILD)/state_$*.before
+
+# A file that is not of KAM stays as it is. So does the state when the entry
+# has no kernel file.
+test-statedeny-x64 test-statedeny-aa64: test-statedeny-%: uefi-% \
+  $(BUILD)/vmlinuz-%.bin $(BUILD)/test_initrd.img \
+  $(BUILD)/testcfg-state.ini $(BUILD)/state.new $(BUILD)/state.other
+	for name in new other; do \
+	  python3 tools/mkesp.py --out $(BUILD)/esp_state$${name}_$*.img --force \
+	    --$* $(BUILD)/BOOT$(SB_ARCH_$*).EFI --startup-nsh --sectors 32768 \
+	    --extra $(BUILD)/vmlinuz-$*.bin:KAM/VMLINUZ \
+	    --extra $(BUILD)/test_initrd.img:KAM/INITRD.IMG \
+	    --extra $(BUILD)/testcfg-state.ini:KAM/KAM.INI \
+	    --extra $(BUILD)/state.$$name:KAM/STATE || exit 1; done
+	$(call state_file,$*,other,other,$(STATE_GOOD))
+	$(call state_file,$*,new,gone,'Booting 1 in' '3' 'Linux kernel')
+
+# $(call state_file,ARCH,IMAGE,NAME,STEPS): STATE is the same afterwards.
+state_file = python3 tools/expect_boot.py $(BUILD)/test_state_$(1)_$(3).log 120 \
+	  $(4) -- $(BLS_QEMU_$(1)) \
+	  -drive format=raw,file=$(BUILD)/esp_state$(2)_$(1).img -nographic \
+	  -net none && python3 tools/fatread.py \
+	  $(BUILD)/esp_state$(2)_$(1).img KAM/STATE | cmp - $(BUILD)/state.$(2)
 
 # --- BIOS
 # $(call state_bios,IMAGE,NAME,STEPS)
@@ -125,13 +148,22 @@ test-bios-statedeny: $(BIOS_PARTS) $(BUILD)/bzimage.bin \
   $(BUILD)/testcfg-statepwd.ini $(BUILD)/state.new $(BUILD)/state.other
 	$(call state_disk,bios_statepwd,testcfg-statepwd.ini,state.new)
 	cp $(BUILD)/bios_statepwd.img $(BUILD)/bios_statepwd.before
-	$(call state_bios,bios_statepwd,deny,'Booting 1 in' '2' 'Password: ' \
+	$(call state_bios,bios_statepwd,allow,'Booting 1 in' '2' 'Password: ' \
+	  'kamboot\r' 'KAM-LINUX-OK')
+	python3 tests/state_check.py $(BUILD)/bios_statepwd.before \
+	  $(BUILD)/bios_statepwd.img 1
+	cp $(BUILD)/bios_statepwd.img $(BUILD)/bios_statepwd.before
+	$(call state_bios,bios_statepwd,deny,'Booting 1 in' '1' 'Password: ' \
 	  'a\r' 'Password: ' 'b\r' 'Password: ' 'c\r' 'access denied')
 	cmp $(BUILD)/bios_statepwd.before $(BUILD)/bios_statepwd.img
 	$(call state_disk,bios_stateother,testcfg-state.ini,state.other)
 	cp $(BUILD)/bios_stateother.img $(BUILD)/bios_stateother.before
 	$(call state_bios,bios_stateother,other,$(STATE_GOOD))
 	cmp $(BUILD)/bios_stateother.before $(BUILD)/bios_stateother.img
+	$(call state_disk,bios_stategone,testcfg-state.ini,state.new)
+	cp $(BUILD)/bios_stategone.img $(BUILD)/bios_stategone.before
+	$(call state_bios,bios_stategone,gone,'Booting 1 in' '3' 'KAM: ')
+	cmp $(BUILD)/bios_stategone.before $(BUILD)/bios_stategone.img
 
-.PHONY: test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
+.PHONY: test-statedeny-x64 test-statedeny-aa64 test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
   test-bios-statedeny

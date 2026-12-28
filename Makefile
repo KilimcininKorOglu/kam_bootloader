@@ -45,7 +45,7 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-bios-cfgvol test-bios-home test-bios-gpt test-bios-core test-bios-highram \
   test-bios-linux test-bios-badlinux \
   test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
-  test-bios-statedeny \
+  test-bios-statedeny test-statedeny-x64 test-statedeny-aa64 \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
   test-bios-edit test-installed-x64 \

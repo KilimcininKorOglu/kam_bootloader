@@ -248,7 +248,9 @@ class ExtTest(unittest.TestCase):
     def test_write_unwritten(self) -> None:
         """fallocate gives blocks that still read as zeros."""
         img = self.image('unwritten', self.small_tree(), '-t', 'ext4')
+        self.assertEqual(self.debugfs(img, 'bmap /hole 0').strip(), '0')
         self.debugfs(img, 'fallocate /hole 0 0')
+        self.assertNotEqual(self.debugfs(img, 'bmap /hole 0').strip(), '0')
         self.assertEqual(self.where(img, '/hole'), 'status 3')
 
     def test_refused(self) -> None:

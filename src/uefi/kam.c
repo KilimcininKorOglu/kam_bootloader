@@ -809,6 +809,9 @@ static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
             return KAM_EFI_NOT_FOUND;
         }
     }
+    /* An entry without its file starts nothing. */
+    if (kam_try_open(c->root, e->path))
+        kam_remember_start(c->own_root, e);
     switch (e->kind) {
     case KAM_ENTRY_ELF:
         return kam_boot_elf(c, e->path);
@@ -935,7 +938,6 @@ static kam_status_t kam_run(kam_ctx_t *c) {
         return KAM_EFI_NOT_FOUND;
     }
     kam_choose(c, &e);
-    kam_remember_start(c->own_root, &e);
     return kam_boot_entry(c, &e);
 }
 
