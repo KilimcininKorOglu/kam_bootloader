@@ -13,13 +13,13 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
 - ELF64 kernels through a shared prepare/commit loader (BIOS + UEFI),
   with a fixed test kernel stub proving load, params and jump.
 - Third-party `.EFI` binaries via `LoadImage`/`StartImage` chainload.
-- `bzImage` direct boot: setup probe, initrd, cmdline, params page
-  with e820/cmdline/ramdisk at genuine offsets, handover entry.
+- Linux kernels with an EFI stub, on x86_64 and AArch64: command line in
+  `LoadOptions`, initrd through `LoadFile2` (Linux 5.7 or newer).
 - ISO9660 + El Torito probe, Windows layout detection, GOP header art.
 - Static `KAM/KAM.INI` config (labels, timeout, default, salted SHA-256
   boot password, per-entry initrd/cmdline) merged with a dynamic
   multi-volume scan (own ESP, other disks, data partitions; dedupe
-  by path).
+  by volume and path). The menu holds 16 entries.
 - An in-memory boot log mirrored to ConOut and flushed to
   `KAM/BOOT.LOG`. The password gate logs only outcomes, never secrets.
 
@@ -30,7 +30,7 @@ include/kam/   -> headers (UEFI, BIOS, ELF, ISO, config, crypto)
 src/uefi/      -> UEFI app, both arches from one C source
 src/bios/      -> MBR (512B) + 16-to-64 stage2 trampoline + C payload
 src/kernel/    -> test kernel stub (both arches)
-src/linux/     -> bzImage test fixture (both arches)
+src/linux/     -> Linux EFI stub test fixture (both arches)
 linker/        -> per-arch linker scripts
 tools/         -> image builders (mkesp/mkiso/mkusb/mkpasswd),
                   inspectors (isoinfo/imgcheck/fatread),
@@ -44,14 +44,15 @@ tests/         -> host unit tests (no firmware needed)
 macOS:
 
 ```sh
-brew install nasm lld llvm qemu
+brew install nasm lld llvm qemu lizard-analyzer
 ```
 
 Linux (same as CI):
 
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
-  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx
+pipx install lizard
 ```
 
 On Linux the Makefile defaults (Homebrew paths) are overridden:
@@ -92,7 +93,7 @@ make run-aa64
 | `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito probe                                                                                                  |
 | `test-config-x64`, `test-config-aa64`   | `KAM.INI` labels, timeout, default entry                                                                                   |
 | `test-win-x64`                          | Windows layout detection                                                                                                   |
-| `test-linux-x64`, `test-linux-aa64`     | bzImage direct boot                                                                                                        |
+| `test-linux-x64`, `test-linux-aa64`     | Linux entry: command line and initrd reach the kernel                                                                      |
 | `test-gop-x64`, `test-gop-aa64`         | GOP header art, resolution line, pixel asserts                                                                             |
 | `test-cd-bios`, `test-cd-efi`           | El Torito CD boot, BIOS and UEFI                                                                                           |
 | `test-usb-bios`, `test-usb-efi`         | USB stick image boot, BIOS and UEFI                                                                                        |
@@ -100,6 +101,21 @@ make run-aa64
 | `test-parts-x64`                        | Boot entries from a data partition                                                                                         |
 | `test-pwd-x64`, `test-pwd-aa64`         | Correct password boots                                                                                                     |
 | `test-pwddeny-x64`, `test-pwddeny-aa64` | Wrong password is denied                                                                                                   |
+| `test-pwdbad-x64`                       | A damaged password hash stops the boot                                                                                     |
+| `test-bigfile-x64`                      | Kernel with a long file name and more than 128KB                                                                           |
+| `test-fullmenu-x64`                     | All 16 menu entries, very long names in the scan                                                                           |
+| `test-otherloader-x64`                  | Default loader (`BOOTX64.EFI`) of another disk                                                                             |
+| `test-nogop-x64`                        | Boot without a display adapter                                                                                             |
+| `test-bios-32bit`                       | A CPU without long mode gets a message                                                                                     |
+| `complexity`                            | No function above cyclomatic complexity 10                                                                                 |
+
+Two more targets boot a kernel that you supply. They are not part of
+`test-all`:
+
+```sh
+make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+```
 
 ## Configuration (`KAM/KAM.INI`)
 
@@ -108,6 +124,8 @@ Line-based, no allocation, unknown sections/keys are ignored:
 ```ini
 timeout 5
 default 1
+password_salt COST164
+password_hash <64 hex chars of SHA-256(salt + password)>
 
 [kernel]
 label My Kernel
@@ -126,9 +144,6 @@ label Test Linux
 path \KAM\VMLINUZ
 initrd \KAM\INITRD.IMG
 cmdline kam-test console=ttyS0
-
-password_salt COST164
-password_hash <64 hex chars of SHA-256(salt + password)>
 ```
 
 Generate the password lines with:
@@ -139,6 +154,14 @@ python3 tools/mkpasswd.py --password kamboot --salt COST164 --timeout 5
 
 Only the salted hash is stored; the password itself is never written
 anywhere.
+
+- The password lines work anywhere in the file.
+- A password setting that cannot work (a damaged hash, a misspelled key)
+  stops the boot with a message. So does a `KAM.INI` that cannot be read
+  or is larger than 8192 bytes. Repair the file from another system.
+- The password protects the UEFI path only. The BIOS path does not read
+  `KAM.INI` and starts its built-in kernel without a question.
+- Anyone who can write to the ESP can remove the password lines.
 
 ## Image builders
 

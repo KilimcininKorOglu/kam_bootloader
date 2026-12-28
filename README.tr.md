@@ -15,15 +15,16 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   çekirdekler; yükleme, parametre ve atlamayı kanıtlayan sabit bir test
   çekirdeğiyle birlikte.
 - `LoadImage`/`StartImage` ile üçüncü parti `.EFI` dosyaları (chainload).
-- Doğrudan `bzImage` başlatma: setup denetimi, initrd, komut satırı,
-  e820/komut satırı/ramdisk alanlarını gerçek ofsetlerde taşıyan
-  parametre sayfası ve devir (handover) girişi.
+- EFI stub içeren Linux çekirdekleri (x86_64 ve AArch64): komut satırı
+  `LoadOptions` ile, initrd `LoadFile2` ile verilir (Linux 5.7 veya
+  üstü).
 - ISO9660 + El Torito denetimi, Windows yerleşim tespiti, GOP başlık
   resmi.
 - Statik `KAM/KAM.INI` yapılandırması (etiketler, zaman aşımı, varsayılan
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
   satırı) ile dinamik çok birimli taramanın birleşimi (kendi ESP'si,
-  diğer diskler, veri bölümleri; yola göre tekilleştirme).
+  diğer diskler, veri bölümleri; birime ve yola göre tekilleştirme).
+  Menü 16 girdi alır.
 - Bellek içi açılış günlüğü ConOut'a yansıtılır ve `KAM/BOOT.LOG`
   dosyasına yazılır. Parola denetimi yalnızca sonucu günlüğe yazar,
   parolanın kendisini asla yazmaz.
@@ -35,7 +36,7 @@ include/kam/   -> başlıklar (UEFI, BIOS, ELF, ISO, yapılandırma, kripto)
 src/uefi/      -> UEFI uygulaması, iki mimari tek C kaynak
 src/bios/      -> MBR (512B) + 16'dan 64 bite stage2 sıçrama kodu + C yükü
 src/kernel/    -> test çekirdeği (iki mimari)
-src/linux/     -> bzImage test düzeneği (iki mimari)
+src/linux/     -> Linux EFI stub test düzeneği (iki mimari)
 linker/        -> mimari başına bağlayıcı betikleri
 tools/         -> imaj üreticiler (mkesp/mkiso/mkusb/mkpasswd),
                   inceleyiciler (isoinfo/imgcheck/fatread),
@@ -49,14 +50,15 @@ tests/         -> host birim testleri (firmware gerekmez)
 macOS:
 
 ```sh
-brew install nasm lld llvm qemu
+brew install nasm lld llvm qemu lizard-analyzer
 ```
 
 Linux (CI ile aynı):
 
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
-  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+  qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx
+pipx install lizard
 ```
 
 Linux'ta Makefile varsayılanları (Homebrew yolları) şöyle geçersiz
@@ -99,7 +101,7 @@ piksellerini doğrular.
 | `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito denetimi                                                                                                                       |
 | `test-config-x64`, `test-config-aa64`   | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                |
 | `test-win-x64`                          | Windows yerleşim tespiti                                                                                                                           |
-| `test-linux-x64`, `test-linux-aa64`     | Doğrudan bzImage başlatma                                                                                                                          |
+| `test-linux-x64`, `test-linux-aa64`     | Linux girişi: komut satırı ve initrd çekirdeğe ulaşır                                                                                              |
 | `test-gop-x64`, `test-gop-aa64`         | GOP başlık resmi, çözünürlük satırı, piksel doğrulama                                                                                              |
 | `test-cd-bios`, `test-cd-efi`           | El Torito CD açılışı, BIOS ve UEFI                                                                                                                 |
 | `test-usb-bios`, `test-usb-efi`         | USB bellek imajı açılışı, BIOS ve UEFI                                                                                                             |
@@ -107,6 +109,21 @@ piksellerini doğrular.
 | `test-parts-x64`                        | Veri bölümünden açılış girdileri                                                                                                                   |
 | `test-pwd-x64`, `test-pwd-aa64`         | Doğru parola açılır                                                                                                                                |
 | `test-pwddeny-x64`, `test-pwddeny-aa64` | Yanlış parola reddedilir                                                                                                                           |
+| `test-pwdbad-x64`                       | Bozuk parola özeti açılışı durdurur                                                                                                                |
+| `test-bigfile-x64`                      | Uzun adlı ve 128KB'den büyük çekirdek dosyası                                                                                                      |
+| `test-fullmenu-x64`                     | 16 menü girdisinin tamamı, taramada çok uzun dosya adları                                                                                          |
+| `test-otherloader-x64`                  | Başka bir diskin varsayılan yükleyicisi (`BOOTX64.EFI`)                                                                                            |
+| `test-nogop-x64`                        | Ekran kartı olmadan açılış                                                                                                                         |
+| `test-bios-32bit`                       | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
+| `complexity`                            | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
+
+İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
+`test-all` içinde değildir:
+
+```sh
+make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+```
 
 ## Yapılandırma (`KAM/KAM.INI`)
 
@@ -116,6 +133,8 @@ yok sayılır:
 ```ini
 timeout 5
 default 1
+password_salt COST164
+password_hash <SHA-256(salt + parola) değerinin 64 hex hanesi>
 
 [kernel]
 label Çekirdeğim
@@ -134,9 +153,6 @@ label Test Linux
 path \KAM\VMLINUZ
 initrd \KAM\INITRD.IMG
 cmdline kam-test console=ttyS0
-
-password_salt COST164
-password_hash <SHA-256(salt + parola) değerinin 64 hex hanesi>
 ```
 
 Parola satırlarını şununla üretin:
@@ -147,6 +163,14 @@ python3 tools/mkpasswd.py --password kamboot --salt COST164 --timeout 5
 
 Yalnızca tuzlanmış özet saklanır; parolanın kendisi hiçbir yere
 yazılmaz.
+
+- Parola satırları dosyanın her yerinde geçerlidir.
+- Çalışamayacak bir parola ayarı (bozuk özet, yanlış yazılmış anahtar)
+  açılışı bir mesajla durdurur. Okunamayan veya 8192 bayttan büyük bir
+  `KAM.INI` de açılışı durdurur. Dosyayı başka bir sistemden düzeltin.
+- Parola yalnızca UEFI yolunu korur. BIOS yolu `KAM.INI` dosyasını
+  okumaz ve kendi çekirdeğini parola sormadan başlatır.
+- ESP'ye yazabilen herkes parola satırlarını silebilir.
 
 ## İmaj üreticiler
 
