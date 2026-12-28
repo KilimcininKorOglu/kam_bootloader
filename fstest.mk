@@ -1,0 +1,109 @@
+# Tests with Linux file systems, included by the Makefile. The volumes come
+# from the real tools, not from code of this project.
+MKE2FS ?= $(firstword $(wildcard /opt/homebrew/opt/e2fsprogs/sbin/mke2fs \
+                                 /usr/sbin/mke2fs /sbin/mke2fs) mke2fs)
+EXT_UUID := 15c26993-ac30-424a-9c4b-faec4434d234
+EXT_LABEL := kam-root
+
+# --- The readers on the host, with images of every flavour and damaged ones
+$(BUILD)/fscheck: tests/fscheck.c $(wildcard src/core/*.c) $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	cc -I include -O1 tests/fscheck.c $(wildcard src/core/*.c) -o $@ \
+	  -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+
+test-fs: $(BUILD)/fscheck
+	python3 tests/test_fs.py $(BUILD)/fscheck $(MKE2FS)
+
+# --- Boot from an ext4 partition: a Linux system with /vmlinuz and
+# /initrd.img as links into /boot, the way Debian has them. HIDDEN.EFI is
+# too deep: the scan must not walk through a whole system.
+$(BUILD)/testcfg-ext.ini:
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 3' \
+	  '[linux]' 'label Linux on ext4' 'volume $(EXT_UUID)' \
+	  'path /vmlinuz' 'initrd /initrd.img' \
+	  'cmdline kam-test console=ttyS0' \
+	  '[linux]' 'label Unsigned Linux on ext4' 'volume $(EXT_LABEL)' \
+	  'path /boot/unsigned' 'initrd /initrd.img' \
+	  'cmdline kam-test console=ttyS0' \
+	  '[chain]' 'label Nowhere' 'volume no-such-disk' 'path /HELLO.EFI' > $@
+
+# $(call ext_volume,OUT,SIGNED KERNEL,UNSIGNED KERNEL,EFI PROGRAM)
+ext_volume = rm -rf $(1).tree && mkdir -p $(1).tree/boot/deep && \
+	cp $(2) $(1).tree/boot/vmlinuz-6.12.1 && \
+	cp $(3) $(1).tree/boot/unsigned && \
+	cp $(BUILD)/test_initrd.img $(1).tree/boot/initrd.img-6.12.1 && \
+	cp $(4) $(1).tree/boot/ONEXT.EFI && \
+	cp $(4) $(1).tree/boot/deep/HIDDEN.EFI && \
+	ln -s boot/vmlinuz-6.12.1 $(1).tree/vmlinuz && \
+	ln -s /boot/initrd.img-6.12.1 $(1).tree/initrd.img && \
+	$(MKE2FS) -q -F -t ext4 -L $(EXT_LABEL) -U $(EXT_UUID) \
+	  -d $(1).tree $(1) 16M && rm -rf $(1).tree
+
+$(BUILD)/ext_%.img: $(BUILD)/vmlinuz-%.bin $(BUILD)/test_initrd.img hello-%
+	$(call ext_volume,$@,$<,$<,$(BUILD)/HELLO$(SB_ARCH_$*).EFI)
+
+$(BUILD)/esp_ext_%.img: uefi-% $(BUILD)/ext_%.img $(BUILD)/testcfg-ext.ini
+	python3 tools/mkesp.py --out $@ --force --$* $(BUILD)/BOOT$(SB_ARCH_$*).EFI \
+	  --startup-nsh --sectors 32768 \
+	  --extra $(BUILD)/testcfg-ext.ini:KAM/KAM.INI
+	python3 tools/addpart.py $@ $(BUILD)/ext_$*.img
+
+EXT_QEMU_x64 = qemu-system-x86_64 \
+	  -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_ext_x64.img -nographic -net none
+EXT_QEMU_aa64 = qemu-system-aarch64 -M virt -cpu cortex-a72 \
+	  -bios $(QEMU_AA64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_ext_aa64.img -nographic -net none \
+	  -device ramfb
+# $(call ext_boot,ARCH,NAME,KEY,EXPECT)
+ext_boot = python3 tools/expect_boot.py $(BUILD)/test_ext_$(1)_$(2).log 90 \
+	  'Booting 1 in' '$(3)' '$(4)' -- $(EXT_QEMU_$(1))
+
+test-ext-x64 test-ext-aa64: test-ext-%: $(BUILD)/esp_ext_%.img
+	$(call ext_boot,$*,linux,,KAM-LINUX-OK)
+	$(call ext_boot,$*,scan,4,KAM-HELLO)
+	grep -a -q "ONEXT.EFI" $(BUILD)/test_ext_$*_scan.log
+	! grep -a -q "HIDDEN.EFI" $(BUILD)/test_ext_$*_scan.log
+	$(call ext_boot,$*,nowhere,3,volume unavailable)
+	grep -a -q "no volume no-such-disk" $(BUILD)/test_ext_$*_nowhere.log
+
+# --- The same with Secure Boot on: the signature of a kernel on ext4 counts,
+# and a kernel without one is refused.
+$(BUILD)/ext_sb_%.img: $(BUILD)/sb_vmlinuz-%.bin.signed \
+  $(BUILD)/vmlinuz-%.bin $(BUILD)/test_initrd.img hello-%
+	$(call ext_volume,$@,$<,$(BUILD)/vmlinuz-$*.bin,$(BUILD)/HELLO$(SB_ARCH_$*).EFI)
+
+# --- BIOS: the kernel is on ext4, KAM.INI on FAT.
+$(BUILD)/testcfg-biosext.ini:
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 1' '[kernel]' 'label Kernel on ext4' \
+	  'volume $(EXT_UUID)' 'path /kernel' > $@
+
+$(BUILD)/ext_bios.img: $(BUILD)/kernel-big.elf
+	rm -rf $@.tree && mkdir -p $@.tree/boot
+	cp $(BUILD)/kernel-big.elf $@.tree/boot/kernel-6.12.1
+	ln -s boot/kernel-6.12.1 $@.tree/kernel
+	$(MKE2FS) -q -F -t ext4 -U $(EXT_UUID) -d $@.tree $@ 16M && rm -rf $@.tree
+
+test-bios-ext: $(BIOS_PARTS) $(BUILD)/ext_bios.img $(BUILD)/testcfg-biosext.ini
+	$(call bios_disk,bios_ext,--extra $(BUILD)/testcfg-biosext.ini:KAM/KAM.INI)
+	python3 tools/addpart.py $(BUILD)/bios_ext.img $(BUILD)/ext_bios.img
+	$(call bios_run,bios_ext,'KAM-KERNEL-OK')
+
+# --- BIOS: \KAM is on the ext4 partition alone, so the password in its
+# KAM.INI counts although a FAT volume comes first.
+$(BUILD)/ext_biospwd.img: $(BUILD)/kernel-x64.elf $(BUILD)/testpwd.ini
+	rm -rf $@.tree && mkdir -p $@.tree/KAM
+	cp $(BUILD)/kernel-x64.elf $@.tree/KAM/KERNEL.ELF
+	cp $(BUILD)/testpwd.ini $@.tree/KAM/KAM.INI
+	$(MKE2FS) -q -F -t ext2 -b 1024 -d $@.tree $@ 4M && rm -rf $@.tree
+
+test-bios-extpwd: $(BIOS_PARTS) $(BUILD)/ext_biospwd.img
+	$(call bios_disk,bios_extpwd,--extra $(BUILD)/kernel-x64.elf:KERNEL.ELF)
+	python3 tools/addpart.py $(BUILD)/bios_extpwd.img $(BUILD)/ext_biospwd.img
+	$(call bios_run,bios_extpwd,'KAM-KERNEL-OK',kamboot\r)
+	$(call bios_run,bios_extpwd,'access denied',wrong\r)
+	! grep -a -q "KAM-KERNEL" $(BUILD)/test_bios_extpwd.log
+
+.PHONY: test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd

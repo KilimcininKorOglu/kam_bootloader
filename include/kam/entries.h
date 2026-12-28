@@ -13,6 +13,7 @@
 #define KAM_PATH_CHARS 260u     /* with the terminator, as below */
 #define KAM_LABEL_CHARS 128u
 #define KAM_CMDLINE_CHARS 4096u
+#define KAM_VOLUME_CHARS 64u
 
 typedef enum kam_entry_kind {
     KAM_ENTRY_ELF,
@@ -28,7 +29,8 @@ typedef struct kam_entry {
     const char *label;      /* UTF-8 */
     const kam_char16 *initrd;
     const char *cmdline;
-    kam_handle_t dev; /* volume device handle */
+    const char *volume; /* UUID or label, "" = the volume of KAM.INI */
+    kam_handle_t dev; /* volume device handle, 0 = no such volume */
     kam_u32 vol;      /* volume tag for display (0 = ours first) */
     kam_u32 menu;     /* the menu that shows the entry, 0 = main */
     kam_u32 opens;

@@ -193,6 +193,8 @@ static void kam_entry_key(kam_list_t *l, kam_text_t key, kam_text_t val) {
         kam_set_path(l, &e->initrd, val);
     else if (kam_word_eq(key, "cmdline"))
         kam_set_text(l, &e->cmdline, KAM_CMDLINE_CHARS, val);
+    else if (kam_word_eq(key, "volume"))
+        kam_set_text(l, &e->volume, KAM_VOLUME_CHARS, val);
 }
 
 static void kam_clear(void *p, kam_usize n) {

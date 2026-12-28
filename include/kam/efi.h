@@ -37,6 +37,8 @@ typedef kam_uintn kam_status_t;
 #define KAM_EFI_SECURITY_VIOLATION (KAM_EFI_ERROR_BIT | 26)
 #define KAM_EFI_UNSUPPORTED        (KAM_EFI_ERROR_BIT | 3)
 #define KAM_EFI_DEVICE_ERROR       (KAM_EFI_ERROR_BIT | 7)
+#define KAM_EFI_WRITE_PROTECTED    (KAM_EFI_ERROR_BIT | 8)
+#define KAM_EFI_WARN_DELETE_FAILURE ((kam_status_t)2)
 
 #define KAM_EFI_ERROR(s) (((kam_status_t)(s) & KAM_EFI_ERROR_BIT) != 0)
 
@@ -292,6 +294,11 @@ typedef kam_status_t (*kam_file_close_fn)(kam_file_proto_t *self);
 typedef kam_status_t (*kam_file_del_fn)(kam_file_proto_t *self);
 typedef kam_status_t (*kam_file_setpos_fn)(kam_file_proto_t *self,
                                             kam_u64 pos);
+typedef kam_status_t (*kam_file_getpos_fn)(kam_file_proto_t *self,
+                                            kam_u64 *pos);
+typedef kam_status_t (*kam_file_setinfo_fn)(kam_file_proto_t *self,
+                                             const kam_guid_t *type,
+                                             kam_usize size, void *buf);
 
 struct kam_fs_proto {
     kam_u64 rev;
@@ -306,12 +313,49 @@ struct kam_file_proto {
     kam_file_del_fn del;      /* +24 */
     kam_file_read_fn read;    /* +32 */
     kam_file_write_fn write;  /* +40 */
-    void *getpos;             /* +48 */
+    kam_file_getpos_fn getpos; /* +48 */
     kam_file_setpos_fn setpos; /* +56 */
     kam_file_getinfo_fn getinfo; /* +64 */
-    void *setinfo;            /* +72 */
-    void *flush;              /* +80 */
+    kam_file_setinfo_fn setinfo; /* +72 */
+    kam_file_close_fn flush;  /* +80 */
 };
+
+/* EFI_BLOCK_IO_PROTOCOL up to its media description. */
+typedef struct kam_block_media {
+    kam_u32 id;
+    kam_u8 removable;
+    kam_u8 present;
+    kam_u8 logical_partition;
+    kam_u8 read_only;
+    kam_u8 write_caching;
+    kam_u8 _pad0[3];
+    kam_u32 block_size;
+    kam_u32 io_align;
+    kam_u32 _pad1;
+    kam_u64 last_block;
+} kam_block_media_t;
+
+KAM_STATIC_ASSERT(sizeof(kam_block_media_t) == 32, block_media_size);
+
+typedef struct kam_block_io {
+    kam_u64 rev;
+    const kam_block_media_t *media;
+} kam_block_io_t;
+
+/* EFI_DISK_IO_PROTOCOL up to ReadDisk: byte addresses on the device. */
+typedef struct kam_disk_io kam_disk_io_t;
+struct kam_disk_io {
+    kam_u64 rev;
+    kam_status_t (*read_disk)(kam_disk_io_t *self, kam_u32 media,
+                              kam_u64 offset, kam_usize size, void *buf);
+};
+
+static const kam_guid_t KAM_GUID_BLOCK_IO = {
+    0x964E5B21, 0x6459, 0x11D2,
+    {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+static const kam_guid_t KAM_GUID_DISK_IO = {
+    0xCE345171, 0xBA0B, 0x11D2,
+    {0x8E, 0x4F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 
 #define KAM_EFI_FILE_MODE_READ 1u
 

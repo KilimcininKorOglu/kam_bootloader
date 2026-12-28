@@ -92,7 +92,13 @@ $(BUILD)/testcfg-sb.ini:
 	  '[chain]' 'label Unsigned' 'path \KAM\UNSIGNED.EFI' \
 	  '[linux]' 'label Signed Linux' 'path \KAM\VMLINUZ' \
 	  'initrd \KAM\INITRD.IMG' 'cmdline kam-test console=ttyS0' \
-	  '[kernel]' 'label ELF' 'path \KAM\KERNEL.ELF' > $@
+	  '[kernel]' 'label ELF' 'path \KAM\KERNEL.ELF' \
+	  '[linux]' 'label Signed Linux on ext4' 'volume $(EXT_UUID)' \
+	  'path /vmlinuz' 'initrd /initrd.img' \
+	  'cmdline kam-test console=ttyS0' \
+	  '[linux]' 'label Unsigned Linux on ext4' 'volume $(EXT_UUID)' \
+	  'path /boot/unsigned' 'initrd /initrd.img' \
+	  'cmdline kam-test console=ttyS0' > $@
 
 SB_ARCH_x64 := X64
 SB_ARCH_aa64 := AA64
@@ -102,13 +108,14 @@ $(BUILD)/esp_sb_aa64.img: $(BUILD)/sb_BOOTAA64.EFI.signed \
   $(BUILD)/sb_HELLOAA64.EFI.signed $(BUILD)/kernel-aa64.elf
 $(BUILD)/esp_sb_%.img: $(SHIM)/shim%.efi.signed $(BUILD)/$(SB_CER) \
   $(BUILD)/sb_vmlinuz-%.bin.signed $(BUILD)/test_initrd.img \
-  $(BUILD)/testcfg-sb.ini
+  $(BUILD)/testcfg-sb.ini $(BUILD)/ext_sb_%.img
 	python3 tools/mkesp.py --out $@ --force $(call sb_files,$*,$(SB_ARCH_$*)) \
 	  --extra $(BUILD)/HELLO$(SB_ARCH_$*).EFI:KAM/UNSIGNED.EFI \
 	  --extra $(BUILD)/sb_vmlinuz-$*.bin.signed:KAM/VMLINUZ \
 	  --extra $(BUILD)/test_initrd.img:KAM/INITRD.IMG \
 	  --extra $(BUILD)/kernel-$*.elf:KAM/KERNEL.ELF \
 	  --extra $(BUILD)/testcfg-sb.ini:KAM/KAM.INI
+	python3 tools/addpart.py $@ $(BUILD)/ext_sb_$*.img
 
 SB_VARS_x64 := OVMF_VARS_4M.ms.fd
 SB_VARS_aa64 := AAVMF_VARS.ms.fd
@@ -144,5 +151,8 @@ test-secboot-x64 test-secboot-aa64: test-secboot-%: $(BUILD)/esp_sb_%.img
 	$(call sb_boot,$*,linux,3,KAM-LINUX-OK)
 	$(call sb_boot,$*,elf,4,an ELF kernel cannot be verified)
 	! grep -a -q "KAM-KERNEL" $(BUILD)/test_sb_$*_elf.log
+	$(call sb_boot,$*,ext,5,KAM-LINUX-OK)
+	$(call sb_boot,$*,extunsigned,6,not signed with a trusted key)
+	! grep -a -q "KAM-LINUX" $(BUILD)/test_sb_$*_extunsigned.log
 
 .PHONY: FORCE usb-secboot-img test-secboot-x64 test-secboot-aa64

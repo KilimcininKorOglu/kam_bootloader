@@ -5,6 +5,7 @@
 
 #include "kam/scan.h"
 #include "kam/devpath.h"
+#include "kam/fsdriver.h"
 #include "kam/menu.h"
 
 #define KAM_INFO_ATTR_OFF 72u
@@ -24,6 +25,7 @@ typedef struct kam_scan_job {
     kam_handle_t dev;
     kam_u32 vol;
     int own;  /* the volume we were loaded from */
+    int system; /* a volume with a whole Linux system on it, not an ESP */
     int pass;
 } kam_scan_job_t;
 
@@ -145,14 +147,24 @@ static void kam_scan_add(kam_scan_job_t *j, const kam_char16 *prefix,
 static void kam_walk(kam_scan_job_t *j, kam_file_proto_t *dir,
                      const kam_char16 *prefix, int depth);
 
+/* A Linux system has far too many directories to walk through all of them:
+ * there the boot files stand in the root and in \boot. */
+static int kam_scan_enters(const kam_scan_job_t *j, const kam_char16 *name,
+                           int depth) {
+    if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
+        return 0;
+    if (j->system)
+        return depth == 0 && kam_strlen16(name) == 4 &&
+               kam_tail_eq(name, "BOOT");
+    return depth + 1 < KAM_SCAN_DEPTH;
+}
+
 static void kam_walk_sub(kam_scan_job_t *j, kam_file_proto_t *dir,
                          const kam_char16 *prefix, const kam_char16 *name,
                          int depth) {
     kam_char16 path[KAM_PATH_CHARS];
     kam_file_proto_t *sub = 0;
-    if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
-        return;
-    if (depth + 1 >= KAM_SCAN_DEPTH || !kam_join(path, prefix, name))
+    if (!kam_scan_enters(j, name, depth) || !kam_join(path, prefix, name))
         return;
     if (KAM_EFI_ERROR(dir->open(dir, &sub, name, KAM_EFI_FILE_MODE_READ, 0)))
         return;
@@ -184,6 +196,7 @@ static void kam_scan_vol(kam_boot_services_t *bs, kam_scan_job_t *j) {
     kam_file_proto_t *root = 0;
     if (KAM_EFI_ERROR(kam_fs_open_volume(bs, j->dev, &root)) || !root)
         return;
+    j->system = kam_fsdrv_owns(bs, j->dev);
     for (j->pass = 0; j->pass < KAM_SCAN_PASSES; j->pass++) {
         if (KAM_EFI_ERROR(root->setpos(root, 0)))
             break;

@@ -41,6 +41,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
+  test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-secboot-x64 test-secboot-aa64
 	@echo "test-all: full matrix green"
 
@@ -109,7 +110,7 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	$(CC_AA64) $(CFLAGS) $< -o $@
 
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
-                config entries menu sha256
+                config entries menu sha256 fsdriver fs blk part ext fat
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -701,8 +702,8 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 	$(LD_LLD) -T linker/kernel_aa64.ld -o $@ $(BUILD)/kam_kernel_aa64.o
 
 # --- BIOS stage2 chain: trampoline (nasm, fixed 2KB) + C payload (fixed 0x8800)
-BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk fat config \
-               entries menu sha256)
+BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk config \
+               entries menu sha256 fs blk part ext fat)
 
 $(BUILD)/%_bios.o: src/bios/%.c $(BIOS_HEADERS)
 	@mkdir -p $(BUILD)
@@ -829,6 +830,7 @@ test-bios-32bit: bios-img
 	  -nographic -net none
 
 include secboot.mk
+include fstest.mk
 
 clean:
 	rm -rf $(BUILD)

@@ -24,6 +24,7 @@ typedef struct kam_disk {
     kam_bios_call_fn call;
     kam_u32 drive;
     kam_u32 ratio; /* 512-byte sectors per disk sector: 1, or 4 on a CD */
+    kam_u64 sectors; /* size in 512-byte sectors */
 } kam_disk_t;
 
 /* 0 = ok. */

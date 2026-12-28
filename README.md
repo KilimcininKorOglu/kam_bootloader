@@ -25,6 +25,8 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   boot password, per-entry initrd/cmdline) merged with a dynamic
   multi-volume scan (own ESP, other disks, data partitions; dedupe
   by volume and path).
+- Files on ext2, ext3 and ext4 partitions as well as on FAT, on UEFI and
+  BIOS, symbolic links included.
 - The same menu on UEFI and BIOS: arrow keys, scrolling, submenus, up to
   128 entries, command lines of up to 4095 characters.
 - An in-memory boot log mirrored to ConOut and flushed to
@@ -34,7 +36,8 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
 
 ```
 include/kam/   -> headers (UEFI, BIOS, ELF, ISO, config, crypto)
-src/core/      -> code that UEFI and BIOS share (KAM.INI, menu, FAT)
+src/core/      -> code that UEFI and BIOS share (KAM.INI, menu, partitions,
+                  file systems)
 src/uefi/      -> UEFI app, both arches from one C source
 src/bios/      -> MBR (512B) + 16-to-64 stage2 trampoline + C payload
 src/kernel/    -> test kernel stub (both arches)
@@ -52,7 +55,7 @@ tests/         -> host unit tests (no firmware needed)
 macOS:
 
 ```sh
-brew install nasm lld llvm qemu lizard-analyzer osslsigncode
+brew install nasm lld llvm qemu lizard-analyzer osslsigncode e2fsprogs
 ```
 
 Linux (same as CI):
@@ -60,7 +63,7 @@ Linux (same as CI):
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
   qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx \
-  osslsigncode xz-utils zstd
+  osslsigncode xz-utils zstd e2fsprogs
 pipx install lizard
 ```
 
@@ -129,6 +132,9 @@ make run-aa64
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS password: right, wrong and broken                                                                                     |
 | `test-noacpi-aa64`                                  | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
 | `test-secboot-x64`, `test-secboot-aa64`             | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                       |
+| `test-fs`                                           | Host test: ext2/3/4 images of `mke2fs` in every flavour, compared file by file, and damaged images under AddressSanitizer  |
+| `test-ext-x64`, `test-ext-aa64`                     | Linux from an ext4 partition by UUID and label, through symbolic links                                                     |
+| `test-bios-ext`, `test-bios-extpwd`                 | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                 |
 | `complexity`                                        | No function above cyclomatic complexity 10                                                                                 |
 
 Two more targets boot a kernel that you supply. They are not part of
@@ -185,6 +191,22 @@ path \KAM\VMLINUZ.OLD
 - In the menu, use the arrow keys, Page Up/Down, Home, End and Enter.
   Esc goes back from a submenu. The key in front of an entry starts it at
   once. The countdown stops when you move the selection.
+- An entry with a `volume` line takes its files from that partition. Name
+  it by the UUID that `lsblk -f` shows, or by its label:
+
+  ```ini
+  [linux]
+  label Debian
+  volume 15c26993-ac30-424a-9c4b-faec4434d234
+  path /vmlinuz
+  initrd /initrd.img
+  cmdline root=UUID=15c26993-ac30-424a-9c4b-faec4434d234 ro
+  ```
+
+  Without that line the files are on the volume of `KAM.INI`. File names
+  on ext2, ext3 and ext4 are case-sensitive.
+- On UEFI, KAM also lists the `KERNEL.ELF`, `.EFI` and `.ISO` files in the
+  root and in `/boot` of ext partitions.
 
 Generate the password lines with:
 
@@ -202,8 +224,8 @@ itself is never written anywhere.
   or is larger than 32768 bytes. Repair the file from another system.
 - The same file works on UEFI and BIOS, with the same password. The BIOS
   path starts `[kernel]` entries only and says so for the others. It
-  reads the first FAT16 or FAT32 partition of an MBR disk, or the FAT
-  boot image of a CD.
+  reads the boot drive only: `KAM.INI` comes from the first partition with
+  a `KAM` directory, or from the FAT boot image of a CD.
 - Anyone who can write to the ESP can remove the password lines.
 
 ## Secure Boot
@@ -252,6 +274,8 @@ with your own key. You add the key once, on the PC itself.
   one FAT volume (`mkesp.py --superfloppy`) in partition 1. BIOS and
   UEFI read the same `KAM.INI` and kernels from it. `make usb-img`
   builds an example, `build/usb.img`.
+- `tools/addpart.py`: adds a file system image to an MBR disk image as its
+  next partition.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:
   host-side inspectors used by the tests (ISO listing, FAT structural
   audit, file extraction).

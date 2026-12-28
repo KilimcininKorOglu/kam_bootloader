@@ -50,6 +50,12 @@ int kam_disk_open(kam_disk_t *d, kam_bios_call_fn call, kam_u32 drive) {
         (info->sector_bytes != 512 && info->sector_bytes != 2048))
         return 1;
     d->ratio = info->sector_bytes / 512u;
+    d->sectors = (info->sectors[0] | (kam_u64)info->sectors[1] << 32) *
+                 d->ratio;
+    /* No size, or one that cannot be: let the drive refuse what is not
+     * there. */
+    if (d->sectors == 0 || info->sectors[1] >> 16)
+        d->sectors = (kam_u64)1 << 48;
     return 0;
 }
 

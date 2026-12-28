@@ -16,6 +16,7 @@ kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind) {
     e->label = "";
     e->initrd = kam_no_path;
     e->cmdline = "";
+    e->volume = "";
     e->dev = 0;
     e->vol = 0;
     e->menu = 0;

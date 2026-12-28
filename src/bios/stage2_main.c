@@ -1,7 +1,7 @@
 /* KAM BIOS stage2 C payload. Runs in 64-bit long mode, entered from
  * stage2.asm. Freestanding.
  *
- * Flow: find the FAT volume -> KAM.INI -> menu -> password -> ELF kernel.
+ * Flow: find the boot volume -> KAM.INI -> menu -> password -> ELF kernel.
  * Only [kernel] entries can start here, the others need UEFI. */
 
 #include "kam/types.h"
@@ -11,21 +11,22 @@
 #include "kam/bios_console.h"
 #include "kam/config.h"
 #include "kam/elf.h"
-#include "kam/fat.h"
+#include "kam/fs.h"
 #include "kam/menu.h"
+#include "kam/part.h"
 #include "kam/password.h"
 
 #define KAM_CD_SECTOR 4u /* in 512-byte sectors */
 #define KAM_EFI_PLATFORM 0xEFu
 
 static kam_disk_t kam_disk;
-static kam_fat_t kam_fat;
 static kam_config_t kam_cfg;
-static kam_u8 kam_sector[KAM_CD_SECTOR * KAM_FAT_SECTOR];
+static kam_u8 kam_sector[KAM_CD_SECTOR * KAM_SECTOR];
 static kam_u8 kam_ini[KAM_CONFIG_MAX];
 
 extern kam_u8 kam_bss_start[], kam_bss_end[]; /* linker/bios_payload.ld */
 
+static const kam_char16 KAM_DIR_PATH[] = {'\\', 'K', 'A', 'M', 0};
 static const kam_char16 KAM_INI_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'K', 'A', 'M', '.', 'I', 'N', 'I', 0};
 static const kam_char16 KAM_KERNEL_PATH[] = {
@@ -58,25 +59,42 @@ static void kam_print_e820(const kam_memmap_t *map) {
 
 /* ---------------- volume ---------------- */
 
-static kam_u32 kam_le32(const kam_u8 *p) {
-    return (kam_u32)p[0] | ((kam_u32)p[1] << 8) | ((kam_u32)p[2] << 16) |
-           ((kam_u32)p[3] << 24);
+/* A volume of the boot drive, with the disk below it. */
+typedef struct kam_vol {
+    kam_blk_t blk;
+    kam_fs_t fs;
+} kam_vol_t;
+
+static kam_blk_t kam_whole;  /* the drive, for its partition table */
+static kam_vol_t kam_own;    /* KAM.INI is here */
+static kam_vol_t kam_picked; /* the volume an entry names */
+
+static int kam_mount(kam_vol_t *v, kam_u64 start, kam_u64 sectors) {
+    kam_blk_init(&v->blk, kam_disk_read, &kam_disk, start, sectors);
+    return kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK;
 }
 
-static int kam_mount(kam_u64 lba) {
-    return lba != 0 && kam_fat_mount(&kam_fat, kam_disk_read, &kam_disk,
-                                     lba) == KAM_FAT_OK;
+/* A \KAM that cannot be read counts too: its KAM.INI may hold a password,
+ * and another volume must not take its place. */
+static int kam_has_config(void) {
+    kam_node_t n;
+    return kam_fs_find(&kam_own.fs, 0, KAM_DIR_PATH, &n) != KAM_FS_MISSING;
 }
 
-/* First partition of the MBR that holds a FAT16 or FAT32 volume. */
+/* The first partition with a \KAM directory, else the first one that KAM
+ * can read. */
 static int kam_mount_disk(void) {
-    const kam_u8 *p = kam_sector + 446;
-    int i;
-    if (kam_disk_read(&kam_disk, 0, 1, kam_sector))
-        return 0;
-    for (i = 0; i < 4; i++, p += 16) {
-        if (p[4] != 0 && kam_mount(kam_le32(p + 8)))
-            return 1;
+    kam_parts_t parts;
+    kam_part_t p;
+    int any;
+    for (any = 0; any < 2; any++) {
+        if (!kam_parts_open(&parts, &kam_whole))
+            return 0;
+        while (kam_parts_next(&parts, &p)) {
+            if (kam_mount(&kam_own, p.start, p.count) &&
+                (any || kam_has_config()))
+                return 1;
+        }
     }
     return 0;
 }
@@ -94,8 +112,10 @@ static int kam_mount_cd(void) {
         return 0;
     for (at = 64; at + 64 <= sizeof(kam_sector); at += 32) {
         const kam_u8 *h = kam_sector + at;
+        kam_u64 lba = (kam_u64)kam_le32(h + 32 + 8) * KAM_CD_SECTOR;
         if ((h[0] | 1) == 0x91 && h[1] == KAM_EFI_PLATFORM)
-            return kam_mount((kam_u64)kam_le32(h + 32 + 8) * KAM_CD_SECTOR);
+            return lba != 0 && lba < kam_disk.sectors &&
+                   kam_mount(&kam_own, lba, kam_disk.sectors - lba);
     }
     return 0;
 }
@@ -103,8 +123,25 @@ static int kam_mount_cd(void) {
 static void kam_open_volume(kam_bios_call_fn call, kam_u32 drive) {
     if (kam_disk_open(&kam_disk, call, drive))
         kam_halt("KAM: the BIOS cannot read the boot drive, halting\n");
+    kam_blk_init(&kam_whole, kam_disk_read, &kam_disk, 0, kam_disk.sectors);
     if (!(kam_disk.ratio == 1 ? kam_mount_disk() : kam_mount_cd()))
-        kam_halt("KAM: no FAT volume on the boot drive, halting\n");
+        kam_halt("KAM: no readable volume on the boot drive, halting\n");
+}
+
+/* The volume of an entry, 0 = it is not on the boot drive. */
+static kam_fs_t *kam_entry_volume(const kam_entry_t *e) {
+    kam_parts_t parts;
+    kam_part_t p;
+    if (e->volume[0] == 0 || kam_fs_is(&kam_own.fs, e->volume))
+        return &kam_own.fs;
+    if (kam_disk.ratio != 1 || !kam_parts_open(&parts, &kam_whole))
+        return 0;
+    while (kam_parts_next(&parts, &p)) {
+        if (kam_mount(&kam_picked, p.start, p.count) &&
+            kam_fs_is(&kam_picked.fs, e->volume))
+            return &kam_picked.fs;
+    }
+    return 0;
 }
 
 /* ---------------- entries ---------------- */
@@ -112,14 +149,15 @@ static void kam_open_volume(kam_bios_call_fn call, kam_u32 drive) {
 /* The same rule as on UEFI: a file that exists but cannot be used may hold
  * a password, so the boot stops instead of going on without it. */
 static void kam_load_config(void) {
-    kam_fat_file_t f;
-    kam_fat_status_t s = kam_fat_find(&kam_fat, KAM_INI_PATH, &f);
+    kam_node_t f;
+    kam_fs_status_t s = kam_fs_find(&kam_own.fs, 0, KAM_INI_PATH, &f);
     kam_config_parse(0, 0, &kam_cfg);
-    if (s == KAM_FAT_MISSING)
+    if (s == KAM_FS_MISSING)
         return;
-    if (s == KAM_FAT_OK && f.size > KAM_CONFIG_MAX)
+    if (s == KAM_FS_OK && f.size > KAM_CONFIG_MAX)
         kam_halt("KAM: KAM.INI is larger than 32768 bytes, halting\n");
-    if (s != KAM_FAT_OK || kam_fat_read(&kam_fat, &f, kam_ini) != KAM_FAT_OK)
+    if (s != KAM_FS_OK || f.type != KAM_NODE_FILE ||
+        kam_fs_read(&kam_own.fs, &f, 0, kam_ini, f.size) != KAM_FS_OK)
         kam_halt("KAM: KAM.INI unreadable, halting\n");
     kam_config_parse(kam_ini, f.size, &kam_cfg);
     if (kam_cfg.pw_error)
@@ -133,14 +171,15 @@ static void kam_load_config(void) {
 
 /* \KAM\KERNEL.ELF needs no KAM.INI entry. */
 static void kam_add_default(void) {
-    kam_fat_file_t f;
+    kam_node_t f;
     kam_entry_t *e;
     kam_usize i;
     for (i = 0; i < kam_cfg.list.count; i++) {
-        if (kam_path_eq(kam_cfg.list.entries[i].path, KAM_KERNEL_PATH))
+        e = &kam_cfg.list.entries[i];
+        if (e->volume[0] == 0 && kam_path_eq(e->path, KAM_KERNEL_PATH))
             return;
     }
-    if (kam_fat_find(&kam_fat, KAM_KERNEL_PATH, &f) != KAM_FAT_OK)
+    if (kam_fs_find(&kam_own.fs, 0, KAM_KERNEL_PATH, &f) != KAM_FS_OK)
         return;
     e = kam_list_add(&kam_cfg.list, KAM_ENTRY_ELF);
     if (!e)
@@ -287,29 +326,34 @@ static int kam_segments_ok(const kam_seg_t *segs, kam_usize n, kam_u64 file) {
 
 /* Read the file to the top of the usable RAM, so that the kernel can have
  * everything below it. Returns 0, or why it failed. */
-static const char *kam_load_file(const kam_char16 *path, kam_u64 *at,
-                                 kam_usize *size) {
-    kam_fat_file_t f;
-    kam_fat_status_t s = kam_fat_find(&kam_fat, path, &f);
-    if (s != KAM_FAT_OK)
-        return s == KAM_FAT_MISSING ? "KAM: kernel file missing"
-                                    : "KAM: kernel file unreadable";
-    *at = kam_memmap_top(kam_map(), (kam_u64)f.size + KAM_FAT_SECTOR,
-                         KAM_KERNEL_MIN, KAM_MAPPED_END);
+static const char *kam_load_file(kam_fs_t *fs, const kam_char16 *path,
+                                 kam_u64 *at, kam_usize *size) {
+    kam_node_t f;
+    kam_fs_status_t s = kam_fs_find(fs, 0, path, &f);
+    if (s == KAM_FS_MISSING || (s == KAM_FS_OK && f.type != KAM_NODE_FILE))
+        return "KAM: kernel file missing";
+    if (s != KAM_FS_OK)
+        return "KAM: kernel file unreadable";
+    *at = f.size >= KAM_MAPPED_END
+              ? 0
+              : kam_memmap_top(kam_map(), f.size + 1, KAM_KERNEL_MIN,
+                               KAM_MAPPED_END);
     if (*at == 0)
         return "KAM: kernel file does not fit in free RAM";
-    if (kam_fat_read(&kam_fat, &f, (kam_u8 *)*at) != KAM_FAT_OK)
+    if (kam_fs_read(fs, &f, 0, (kam_u8 *)*at, f.size) != KAM_FS_OK)
         return "KAM: kernel file unreadable";
     *size = f.size;
     return 0;
 }
 
 /* Only returns when the kernel cannot start, with the reason. */
-static const char *kam_boot_elf(const kam_char16 *path) {
+static const char *kam_boot_elf(const kam_entry_t *e) {
     kam_seg_t segs[KAM_ELF_MAXSEG];
     kam_usize nseg = 0, size = 0;
     kam_u64 file = 0, entry;
-    const char *why = kam_load_file(path, &file, &size);
+    kam_fs_t *fs = kam_entry_volume(e);
+    const char *why = fs ? kam_load_file(fs, e->path, &file, &size)
+                         : "KAM: no such volume on the boot drive";
     if (why)
         return why;
     entry = kam_elf_prepare((const kam_u8 *)file, size, segs, &nseg);
@@ -346,7 +390,7 @@ kam_bios_main(kam_bios_call_fn call, kam_u32 drive) {
     for (timeout = kam_cfg.timeout;; timeout = KAM_MENU_FOREVER) {
         const kam_entry_t *e = kam_menu(timeout, notice);
         kam_password_gate();
-        notice = e->kind == KAM_ENTRY_ELF ? kam_boot_elf(e->path)
+        notice = e->kind == KAM_ENTRY_ELF ? kam_boot_elf(e)
                                           : "KAM: this entry needs UEFI";
     }
 }

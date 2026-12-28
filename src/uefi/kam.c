@@ -23,6 +23,7 @@
 #include "kam/secure.h"
 #include "kam/screen.h"
 #include "kam/bzimage.h"
+#include "kam/fsdriver.h"
 
 #if defined(__x86_64__)
 #define KAM_ARCH_NAME "x86_64 UEFI"
@@ -746,11 +747,25 @@ static void kam_load_config(kam_ctx_t *c) {
     kam_log("\n");
 }
 
+/* The device of a config entry. An entry whose volume is missing stays in
+ * the menu: starting it tells why it cannot start. */
+static void kam_place_entry(kam_ctx_t *c, kam_entry_t *e) {
+    e->dev = c->our_dev;
+    if (e->volume[0] == 0)
+        return;
+    e->dev = kam_fsdrv_find(c->bs, e->volume);
+    if (!e->dev) {
+        kam_log("KAM: no volume ");
+        kam_log(e->volume);
+        kam_log("\n");
+    }
+}
+
 /* Append the files on every volume that the config does not list. */
 static void kam_merge_scan(kam_ctx_t *c) {
     kam_usize i;
-    for (i = 0; i < kam_cfg.list.count; i++) /* the config has no volumes */
-        kam_cfg.list.entries[i].dev = c->our_dev;
+    for (i = 0; i < kam_cfg.list.count; i++)
+        kam_place_entry(c, &kam_cfg.list.entries[i]);
     kam_scan_all(c->bs, c->our_dev, c->our_path, &kam_cfg.list);
 }
 
@@ -789,10 +804,25 @@ static kam_status_t kam_open_self(kam_ctx_t *c) {
     return KAM_EFI_ERROR(s) || !c->root ? KAM_EFI_NOT_FOUND : KAM_EFI_SUCCESS;
 }
 
+static kam_status_t kam_run(kam_ctx_t *c) {
+    kam_usize sel;
+    kam_win_probe(c->root);
+    kam_load_config(c);
+    kam_fsdrv_install(c->bs);
+    kam_merge_scan(c);
+    if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY) {
+        kam_log("KAM: nothing bootable found\n");
+        return KAM_EFI_NOT_FOUND;
+    }
+    sel = kam_menu(c->st);
+    kam_password_gate(c->st);
+    return kam_boot_entry(c, &kam_cfg.list.entries[sel]);
+}
+
 /* UEFI entry point: the linker script makes this symbol the entry. */
 kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
     kam_ctx_t c;
-    kam_usize sel;
+    kam_status_t s;
 
     if (!st || !st->con_out || !st->boot)
         return KAM_EFI_UNSUPPORTED;
@@ -815,14 +845,7 @@ kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
         kam_log("KAM: no volume\n");
         return KAM_EFI_NOT_FOUND;
     }
-    kam_win_probe(c.root);
-    kam_load_config(&c);
-    kam_merge_scan(&c);
-    if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY) {
-        kam_log("KAM: nothing bootable found\n");
-        return KAM_EFI_NOT_FOUND;
-    }
-    sel = kam_menu(st);
-    kam_password_gate(st);
-    return kam_boot_entry(&c, &kam_cfg.list.entries[sel]);
+    s = kam_run(&c);
+    kam_fsdrv_remove(c.bs);
+    return s;
 }

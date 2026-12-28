@@ -28,6 +28,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
   satırı) ile dinamik çok birimli taramanın birleşimi (kendi ESP'si,
   diğer diskler, veri bölümleri; birime ve yola göre tekilleştirme).
+- FAT'ın yanında ext2, ext3 ve ext4 bölümlerindeki dosyalar, sembolik
+  bağlantılar dahil, UEFI ve BIOS'ta okunur.
 - UEFI ve BIOS'ta aynı menü: ok tuşları, kaydırma, alt menüler, en fazla
   128 girdi ve 4095 karaktere kadar komut satırı.
 - Bellek içi açılış günlüğü ConOut'a yansıtılır ve `KAM/BOOT.LOG`
@@ -38,7 +40,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
 
 ```
 include/kam/   -> başlıklar (UEFI, BIOS, ELF, ISO, yapılandırma, kripto)
-src/core/      -> UEFI ve BIOS'un ortak kodu (KAM.INI, menü, FAT)
+src/core/      -> UEFI ve BIOS'un ortak kodu (KAM.INI, menü, bölümler,
+                  dosya sistemleri)
 src/uefi/      -> UEFI uygulaması, iki mimari tek C kaynak
 src/bios/      -> MBR (512B) + 16'dan 64 bite stage2 sıçrama kodu + C yükü
 src/kernel/    -> test çekirdeği (iki mimari)
@@ -56,7 +59,7 @@ tests/         -> host birim testleri (firmware gerekmez)
 macOS:
 
 ```sh
-brew install nasm lld llvm qemu lizard-analyzer osslsigncode
+brew install nasm lld llvm qemu lizard-analyzer osslsigncode e2fsprogs
 ```
 
 Linux (CI ile aynı):
@@ -64,7 +67,7 @@ Linux (CI ile aynı):
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
   qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx \
-  osslsigncode xz-utils zstd
+  osslsigncode xz-utils zstd e2fsprogs
 pipx install lizard
 ```
 
@@ -135,6 +138,9 @@ piksellerini doğrular.
 | `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
 | `test-noacpi-aa64`                                  | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
 | `test-secboot-x64`, `test-secboot-aa64`             | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                      |
+| `test-fs`                                           | Host testi: `mke2fs` ile üretilen her türden ext2/3/4 imajı dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir            |
+| `test-ext-x64`, `test-ext-aa64`                     | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                             |
+| `test-bios-ext`, `test-bios-extpwd`                 | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                          |
 | `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
@@ -192,6 +198,22 @@ path \KAM\VMLINUZ.OLD
 - Menüde ok tuşlarını, Page Up/Down, Home, End ve Enter tuşlarını
   kullanın. Esc alt menüden geri döner. Girdinin önündeki tuş o girdiyi
   hemen başlatır. Seçimi hareket ettirince geri sayım durur.
+- `volume` satırı olan girdi, dosyalarını o bölümden alır. Bölümü
+  `lsblk -f` komutunun gösterdiği UUID ile veya etiketiyle belirtin:
+
+  ```ini
+  [linux]
+  label Debian
+  volume 15c26993-ac30-424a-9c4b-faec4434d234
+  path /vmlinuz
+  initrd /initrd.img
+  cmdline root=UUID=15c26993-ac30-424a-9c4b-faec4434d234 ro
+  ```
+
+  Bu satır yoksa dosyalar `KAM.INI` dosyasının bulunduğu birimdedir.
+  ext2, ext3 ve ext4'te dosya adlarında büyük/küçük harf ayrımı vardır.
+- KAM, UEFI'de ext bölümlerinin kök dizinindeki ve `/boot` dizinindeki
+  `KERNEL.ELF`, `.EFI` ve `.ISO` dosyalarını da listeler.
 
 Parola satırlarını şununla üretin:
 
@@ -208,8 +230,9 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
   açılışı bir mesajla durdurur. Okunamayan veya 32768 bayttan büyük bir
   `KAM.INI` de açılışı durdurur. Dosyayı başka bir sistemden düzeltin.
 - Aynı dosya UEFI ve BIOS'ta aynı parolayla çalışır. BIOS yolu yalnızca
-  `[kernel]` girdilerini başlatır, diğerleri için mesaj gösterir. MBR
-  diskte ilk FAT16 veya FAT32 bölümünü, CD'de FAT açılış imajını okur.
+  `[kernel]` girdilerini başlatır, diğerleri için mesaj gösterir. Yalnızca
+  açılış diskini okur: `KAM.INI`, içinde `KAM` dizini olan ilk bölümden,
+  CD'de ise FAT açılış imajından gelir.
 - ESP'ye yazabilen herkes parola satırlarını silebilir.
 
 ## Secure Boot
@@ -260,6 +283,8 @@ bilgisayara bir kez tanıtırsınız.
   1. bölümde tek bir FAT birimi (`mkesp.py --superfloppy`). BIOS ve UEFI
   aynı `KAM.INI` dosyasını ve çekirdekleri buradan okur. `make usb-img`
   örnek bir imaj üretir: `build/usb.img`.
+- `tools/addpart.py`: bir dosya sistemi imajını MBR disk imajına sonraki
+  bölüm olarak ekler.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:
   testlerin kullandığı host tarafı inceleyiciler (ISO listeleme,
   FAT yapısal denetimi, dosya çıkarma).

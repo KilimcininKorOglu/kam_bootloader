@@ -22,6 +22,8 @@
  *
  *   [linux]        # Linux kernel with an EFI stub
  *   label Test Linux
+ *   volume 15c26993-ac30-424a-9c4b-faec4434d234  # UUID or label of the
+ *                  # volume that holds path and initrd, without it: ours
  *   path \KAM\VMLINUZ
  *   initrd \KAM\INITRD.IMG
  *   cmdline kam-test console=ttyS0
