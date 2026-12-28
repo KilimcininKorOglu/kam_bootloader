@@ -417,7 +417,9 @@ static void kam_print_map(void) {
     kam_log(" bytes\n");
 }
 
-/* Allocate the whole span once: segments may share pages. */
+/* Allocate the whole span once: segments may share pages. As loader code,
+ * because firmware may map loader data as not executable, and the kernel
+ * starts under the page tables of the firmware. */
 static kam_status_t kam_claim_segments(kam_boot_services_t *bs,
                                        const kam_seg_t *segs,
                                        kam_usize nseg) {
@@ -433,7 +435,7 @@ static kam_status_t kam_claim_segments(kam_boot_services_t *bs,
             hi = e;
     }
     addr = lo;
-    s = bs->alloc_pages(KAM_ALLOC_ADDRESS, KAM_EFI_LOADER_DATA,
+    s = bs->alloc_pages(KAM_ALLOC_ADDRESS, KAM_EFI_LOADER_CODE,
                         (hi - lo) / 4096u, &addr);
     if (KAM_EFI_ERROR(s) || addr != lo) {
         kam_log("KAM: segment alloc failed\n");
