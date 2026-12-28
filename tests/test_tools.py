@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Host tests for the image tools. They drive the command lines and check
+the bytes against the FAT specification, not against the other tool."""
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from typing import List
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SECTOR = 512
+
+
+def tool(name: str, *args: str) -> 'subprocess.CompletedProcess[str]':
+    return subprocess.run(
+        [sys.executable, os.path.join(ROOT, 'tools', name), *args],
+        capture_output=True, text=True, timeout=60, check=False)
+
+
+class FatImageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.img = os.path.join(self.dir, 'out.img')
+        self.src = self.source('src.bin', 5000)
+
+    def source(self, name: str, size: int) -> str:
+        path = os.path.join(self.dir, name)
+        with open(path, 'wb') as f:
+            f.write(b'K' * size)
+        return path
+
+    def build(self, *paths: str) -> bytes:
+        args: List[str] = []
+        for p in paths:
+            args += ['--extra', f'{self.src}:{p}']
+        r = tool('mkesp.py', '--out', self.img, '--sectors', '8192',
+                 '--superfloppy', *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.img, 'rb') as f:
+            return f.read()
+
+    @staticmethod
+    def root_records(d: bytes) -> List[bytes]:
+        reserved = struct.unpack_from('<H', d, 14)[0]
+        spf = struct.unpack_from('<H', d, 22)[0]
+        off = (reserved + d[16] * spf) * SECTOR
+        recs = [d[o:o + 32] for o in range(off, off + 512 * 32, 32)]
+        return [r for r in recs if r[0] != 0]
+
+    def test_long_name_record_order(self) -> None:
+        # FAT spec: the record right before the short entry is number 1 and
+        # holds characters 1-13; the first record on disk holds the end of
+        # the name, has the 0x40 flag, a NUL terminator and 0xFFFF padding.
+        recs = self.root_records(self.build('VERYLONGNAME.TXT'))
+        self.assertEqual([r[0] for r in recs[:2]], [0x42, 0x01])
+
+        def chars(r: bytes) -> bytes:
+            return r[1:11] + r[14:26] + r[28:32]
+        self.assertEqual(chars(recs[1]), 'VERYLONGNAME.'.encode('utf-16-le'))
+        self.assertEqual(chars(recs[0]),
+                         'TXT\0'.encode('utf-16-le') + b'\xFF' * 18)
+
+    def test_long_names_get_distinct_short_names(self) -> None:
+        recs = self.root_records(self.build('LONGNAME-A.TXT', 'LONGNAME-B.TXT'))
+        short = [r[0:11] for r in recs if r[11] != 0x0F]
+        self.assertEqual(short, [b'LONGNA~1TXT', b'LONGNA~2TXT'])
+
+    def test_subdirectory_has_dot_records(self) -> None:
+        d = self.build('KAM/A.BIN')
+        kam = self.root_records(d)[0]
+        cluster = struct.unpack_from('<H', kam, 26)[0]
+        off = d.index(b'.          \x10')
+        self.assertEqual(struct.unpack_from('<H', d, off + 26)[0], cluster)
+        self.assertEqual(d[off + 32:off + 44], b'..         \x10')
+        self.assertEqual(struct.unpack_from('<H', d, off + 32 + 26)[0], 0)
+
+    def test_file_larger_than_volume_is_refused(self) -> None:
+        big = self.source('big.bin', 8 * 1024 * 1024)
+        r = tool('mkesp.py', '--out', self.img, '--sectors', '8192',
+                 '--extra', f'{big}:BIG.BIN')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(self.img))
+
+    def test_imgcheck_accepts_long_names(self) -> None:
+        self.build('KAM/VERYLONGNAME.TXT', 'KAM/A.BIN')
+        r = tool('imgcheck.py', self.img, '--expect', 'KAM/VERYLONGNAME.TXT',
+                 'KAM/A.BIN')
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_imgcheck_reports_damage_in_subdirectories(self) -> None:
+        d = bytearray(self.build('KAM/A.BIN'))
+        rec = d.index(b'A       BIN')
+        cluster = struct.unpack_from('<H', d, rec + 26)[0]
+        reserved = struct.unpack_from('<H', d, 14)[0]
+        struct.pack_into('<H', d, reserved * SECTOR + cluster * 2, 0)
+        with open(self.img, 'wb') as f:
+            f.write(d)
+        r = tool('imgcheck.py', self.img)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('KAM/A.BIN', r.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,167 +1,168 @@
 #!/usr/bin/env python3
 """imgcheck.py: structural audit for mkesp FAT images. Re-derives every
 offset from the BPB/MBR instead of trusting the builder, and fails on:
-bad signatures, FAT16-range violations, broken LFN checksums, unterminated
-or shared cluster chains, missing expected files.
+bad signatures, FAT16-range violations, broken long names, unterminated,
+short or shared cluster chains, missing expected files.
 Usage: imgcheck.py IMG [--expect FATPATH ...]
 """
+import argparse
 import struct
 import sys
+from typing import Dict, List, Optional, Tuple
 
 SECTOR = 512
+ATTR_DIR = 0x10
+ATTR_LFN = 0x0F
 
 
-def fail(msg):
-    print(f"imgcheck FAIL: {msg}")
-    return 1
+class CheckError(Exception):
+    """The image breaks a rule of the format."""
 
 
-def lfn_checksum(dos11):
+def require(ok: bool, msg: str) -> None:
+    if not ok:
+        raise CheckError(msg)
+
+
+def lfn_checksum(dos11: bytes) -> int:
     s = 0
     for b in dos11:
         s = ((s >> 1) + ((s & 1) << 7) + b) & 0xFF
     return s
 
 
-def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--expect")]
-    expects = []
-    for i, a in enumerate(sys.argv[1:]):
-        if a == "--expect":
-            expects = sys.argv[1:][i + 1:]
-            break
-    if not args:
-        print("usage: imgcheck.py IMG [--expect FATPATH ...]")
-        return 2
-    d = open(args[0], "rb").read()
+def short_name(name11: bytes) -> str:
+    stem = name11[:8].decode("ascii", "replace").rstrip()
+    ext = name11[8:].decode("ascii", "replace").rstrip()
+    return stem + ("." + ext if ext else "")
 
-    # --- MBR or superfloppy ---
-    if d[510:512] == b"\x55\xAA" and d[446:446 + 48] != bytes(48):
-        ptype = d[446 + 4]
-        if ptype not in (0x0E, 0x06, 0x0C):
-            return fail(f"partition type {ptype:#x}")
-        start = struct.unpack_from("<I", d, 446 + 8)[0]
-        total = struct.unpack_from("<I", d, 446 + 12)[0]
-        base = start * SECTOR
-        if base + total * SECTOR > len(d):
-            return fail("partition exceeds image")
-    else:
-        base = 0
-        total = len(d) // SECTOR
 
-    v = d[base:base + SECTOR]
-    if v[510:512] != b"\x55\xAA":
-        return fail("volume boot signature")
-    bps = struct.unpack_from("<H", v, 11)[0]
-    spc = v[13]
-    reserved = struct.unpack_from("<H", v, 14)[0]
-    fats = v[16]
-    nroot = struct.unpack_from("<H", v, 17)[0]
-    spf = struct.unpack_from("<H", v, 22)[0]
-    if bps != SECTOR or fats != 2 or nroot == 0 or spf == 0:
-        return fail(f"BPB odd: bps={bps} fats={fats} roots={nroot} spf={spf}")
-    root_sec = nroot * 32 // SECTOR
-    first_data = reserved + fats * spf + root_sec
-    ncl = (total - first_data) // spc
-    if not 4085 <= ncl <= 65525:
-        return fail(f"cluster count {ncl} outside FAT16 range")
-    label = v[54:62]
-    if label not in (b"FAT16   ",):
-        return fail(f"unexpected type label {label!r}")
+def long_name(recs: List[bytes], name11: bytes) -> str:
+    """Decode long name records given in disk order (last part first)."""
+    count = len(recs)
+    order = [r[0] & 0x1F for r in recs]
+    require(order == list(range(count, 0, -1)) and bool(recs[0][0] & 0x40),
+            f"LFN chain broken before {name11!r}")
+    require(all(r[13] == lfn_checksum(name11) for r in recs),
+            f"LFN checksum wrong before {name11!r}")
+    blob = b"".join(r[1:11] + r[14:26] + r[28:32] for r in reversed(recs))
+    units = list(struct.unpack(f"<{len(blob) // 2}H", blob))
+    end = units.index(0) if 0 in units else len(units)
+    require(all(u == 0xFFFF for u in units[end + 1:]) and
+            0xFFFF not in units[:end],
+            f"LFN padding wrong before {name11!r}")
+    return "".join(map(chr, units[:end]))
 
-    fat0 = base + reserved * SECTOR
-    if d[fat0:fat0 + 3] != b"\xF8\xFF\xFF":
-        return fail("FAT media descriptor")
 
-    def fat_get(cl):
-        return struct.unpack_from("<H", d, fat0 + cl * 2)[0]
+def find_volume(d: bytes) -> Tuple[int, int]:
+    """(byte offset, sector count) of the first volume."""
+    if d[510:512] != b"\x55\xAA" or d[446:446 + 48] == bytes(48):
+        return 0, len(d) // SECTOR
+    ptype = d[446 + 4]
+    require(ptype in (0x0E, 0x06, 0x0C), f"partition type {ptype:#x}")
+    start, total = struct.unpack_from("<II", d, 446 + 8)
+    require((start + total) * SECTOR <= len(d), "partition exceeds image")
+    return start * SECTOR, total
 
-    def cluster_off(cl):
-        return base + (first_data + (cl - 2) * spc) * SECTOR
 
-    # --- walk directories ---
-    seen_clusters = {}
-    found = []
+class Volume:
+    def __init__(self, d: bytes) -> None:
+        self.d = d
+        self.base, total = find_volume(d)
+        v = d[self.base:self.base + SECTOR]
+        require(v[510:512] == b"\x55\xAA", "volume boot signature")
+        bps = struct.unpack_from("<H", v, 11)[0]
+        self.spc = v[13]
+        reserved = struct.unpack_from("<H", v, 14)[0]
+        fats = v[16]
+        self.nroot = struct.unpack_from("<H", v, 17)[0]
+        spf = struct.unpack_from("<H", v, 22)[0]
+        require(bps == SECTOR and fats == 2 and self.nroot > 0 and spf > 0,
+                f"BPB odd: bps={bps} fats={fats} roots={self.nroot} spf={spf}")
+        root_sec = self.nroot * 32 // SECTOR
+        self.first_data = reserved + fats * spf + root_sec
+        self.root_off = self.base + (self.first_data - root_sec) * SECTOR
+        self.ncl = (total - self.first_data) // self.spc
+        require(4085 <= self.ncl <= 65525,
+                f"cluster count {self.ncl} outside FAT16 range")
+        require(v[54:62] == b"FAT16   ", f"unexpected type label {v[54:62]!r}")
+        self.fat0 = self.base + reserved * SECTOR
+        require(d[self.fat0:self.fat0 + 3] == b"\xF8\xFF\xFF",
+                "FAT media descriptor")
+        self.owner: Dict[int, str] = {}
+        self.files: List[str] = []
 
-    def dos83(name11):
-        stem = name11[:8].decode("ascii", "replace").rstrip()
-        ext = name11[8:].decode("ascii", "replace").rstrip()
-        return stem + ("." + ext if ext else "")
+    def cluster_off(self, cl: int) -> int:
+        return self.base + (self.first_data + (cl - 2) * self.spc) * SECTOR
 
-    def check_chain(cl, what):
-        n = 0
+    def claim_chain(self, cl: int, what: str) -> int:
+        """Walk a chain, claim its clusters, return its length in bytes."""
+        count = 0
         while True:
-            if cl < 2 or cl >= ncl + 2:
-                return fail(f"{what}: cluster {cl} out of range")
-            if cl in seen_clusters:
-                return fail(f"{what}: cluster {cl} shared "
-                            f"with {seen_clusters[cl]}")
-            seen_clusters[cl] = what
-            nxt = fat_get(cl)
-            n += 1
-            if n > ncl + 1:
-                return fail(f"{what}: chain loop")
-            if nxt >= 0xFFF8:
-                return None
-            cl = nxt
+            require(2 <= cl < self.ncl + 2, f"{what}: cluster {cl} out of range")
+            require(cl not in self.owner,
+                    f"{what}: cluster {cl} shared with {self.owner.get(cl)}")
+            self.owner[cl] = what
+            count += 1
+            cl = struct.unpack_from("<H", self.d, self.fat0 + cl * 2)[0]
+            if cl >= 0xFFF8:
+                return count * self.spc * SECTOR
 
-    def walk(dir_off, nentries, prefix):
-        pending_lfn = []
-        for i in range(nentries):
-            o = dir_off + i * 32
-            e = d[o:o + 32]
+    def entry(self, e: bytes, name: str, path: str) -> None:
+        cl = struct.unpack_from("<H", e, 26)[0]
+        size = struct.unpack_from("<I", e, 28)[0]
+        room = self.claim_chain(cl, path + name)
+        if e[11] & ATTR_DIR:
+            self.walk(self.cluster_off(cl), self.spc * SECTOR // 32,
+                      path + name + "/")
+            return
+        require(size <= room, f"{path + name}: chain shorter than the file")
+        self.files.append(path + name)
+
+    def walk(self, off: int, slots: int, path: str) -> None:
+        lfn: List[bytes] = []
+        for o in range(off, off + slots * 32, 32):
+            e = self.d[o:o + 32]
             if e[0] == 0x00:
                 break
-            if e[0] == 0xE5:
-                pending_lfn = []
+            if e[11] == ATTR_LFN and e[0] != 0xE5:
+                lfn.append(e)
                 continue
-            if e[11] == 0x0F:
-                pending_lfn.append(bytes(e))
-                continue
-            name11 = bytes(e[0:11])
-            if pending_lfn:
-                blob = b"".join(
-                    x[1:11] + x[14:26] + x[28:32] for x in pending_lfn)
-                units = struct.unpack(f"<{len(blob)//2}H", blob)
-                seq_ok = all(
-                    (pending_lfn[k][0] & 0x1F) == len(pending_lfn) - k
-                    for k in range(len(pending_lfn)))
-                last_ok = bool(pending_lfn[0][0] & 0x40)
-                cks = [x[13] for x in pending_lfn]
-                if not (seq_ok and last_ok and
-                        all(c == lfn_checksum(name11) for c in cks)):
-                    return fail(f"LFN chain broken before {name11!r}")
-                if 0x0000 not in units and 0xFFFF not in units:
-                    return fail(f"LFN unterminated before {name11!r}")
-                pending_lfn = []
-            attr = e[11]
-            cl = struct.unpack_from("<H", e, 26)[0]
-            disp = dos83(name11)
-            if attr & 0x10:
-                if prefix is not None:
-                    r = check_chain(cl, prefix + disp)
-                    if r:
-                        return r
-                    walk(cluster_off(cl), spc * SECTOR // 32,
-                         prefix + disp + "/")
-            else:
-                if prefix is not None:
-                    found.append(prefix + disp)
-                r = check_chain(cl, disp)
-                if r:
-                    return r
-        return None
+            if e[0] not in (0xE5, 0x2E):  # deleted, '.' and '..'
+                name11 = e[0:11]
+                name = long_name(lfn, name11) if lfn else short_name(name11)
+                self.entry(e, name, path)
+            lfn = []
 
-    r = walk(base + first_data * SECTOR - root_sec * SECTOR, nroot, "")
-    if r:
-        return r
-    for want in expects:
-        if want not in found and want.upper() not in [
-                f.upper() for f in found]:
-            return fail(f"expected file missing: {want} "
-                        f"(have {[f for f in found][:8]})")
-    print(f"imgcheck: OK ({len(found)} files, {len(seen_clusters)} "
-          f"clusters, FAT16 x{ncl})")
+    def check(self, expects: List[str]) -> None:
+        self.walk(self.root_off, self.nroot, "")
+        have = {f.upper() for f in self.files}
+        for want in expects:
+            require(want.upper() in have,
+                    f"expected file missing: {want} (have {self.files[:8]})")
+
+
+def audit(d: bytes, expects: List[str]) -> Optional[Volume]:
+    try:
+        vol = Volume(d)
+        vol.check(expects)
+    except CheckError as e:
+        print(f"imgcheck FAIL: {e}")
+        return None
+    return vol
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("image")
+    ap.add_argument("--expect", nargs="*", default=[])
+    a = ap.parse_args()
+    with open(a.image, "rb") as f:
+        vol = audit(f.read(), a.expect)
+    if vol is None:
+        return 1
+    print(f"imgcheck: OK ({len(vol.files)} files, {len(vol.owner)} "
+          f"clusters, FAT16 x{vol.ncl})")
     return 0
 
 

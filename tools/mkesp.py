@@ -10,320 +10,330 @@ partitioned hard disk, not a superfloppy.
 """
 import argparse
 import os
-import stat as statmod
 import struct
 import sys
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 SECTOR = 512
 PART_START = 2048  # 1MiB alignment, standard for ESPs
+RESERVED = 4
+FATS = 2
+ROOT_ENTRIES = 512
+ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR
+END_OF_CHAIN = 0xFFFF
+ATTR_DIR = 0x10
+ATTR_FILE = 0x20
+ATTR_LFN = 0x0F
+LFN_CHARS = 13
 
-def build_volume(files, total_sectors=131072, startup_nsh=None,
-                 extras=None):
-    """Build one FAT16 volume (no MBR). Shared by single- and dual-partition
-    images, and by the El Torito superfloppy path."""
-    reserved = 4
-    fats = 2
-    root_entries = 512
-    root_sectors = root_entries * 32 // SECTOR
-    # Cluster size + FAT size: stay FAT16 (4085..65525 clusters).
-    sectors_per_cluster, sectors_per_fat = 4, 256
-    clusters = (total_sectors - reserved - fats * sectors_per_fat -
-                root_sectors) // sectors_per_cluster
-    if not 4085 <= clusters <= 65525:
-        for sectors_per_cluster in (2, 1):
-            sectors_per_fat = max(
-                1, -(-((total_sectors // sectors_per_cluster + 2) * 2)
-                     // SECTOR))
-            clusters = (total_sectors - reserved - fats * sectors_per_fat -
-                        root_sectors) // sectors_per_cluster
-            if 4085 <= clusters <= 65525:
-                break
-        else:
-            raise RuntimeError('volume too small for FAT16')
-    first_data = (reserved + fats * sectors_per_fat + root_sectors)
+FileList = List[Tuple[str, bytes]]
 
-    vol = bytearray(total_sectors * SECTOR)
 
-    # --- boot sector (BPB), LBA-relative to the partition start ---
-    bpb = bytearray(SECTOR)
-    bpb[0:3] = b'\xEB\x3C\x90'
-    bpb[3:11] = b'KAMBOOT '
-    struct.pack_into('<H', bpb, 11, SECTOR)
-    bpb[13] = sectors_per_cluster
-    struct.pack_into('<H', bpb, 14, reserved)
-    bpb[16] = fats
-    struct.pack_into('<H', bpb, 17, root_entries)
-    struct.pack_into('<H', bpb, 19, total_sectors if total_sectors < 65536 else 0)
-    bpb[21] = 0xF8
-    struct.pack_into('<H', bpb, 22, sectors_per_fat)
-    struct.pack_into('<H', bpb, 24, 63)
-    struct.pack_into('<H', bpb, 26, 255)
-    struct.pack_into('<I', bpb, 28, PART_START)  # hidden sectors
-    struct.pack_into('<I', bpb, 32, total_sectors)
-    bpb[36] = 0x80
-    bpb[38] = 0x29
-    struct.pack_into('<I', bpb, 39, 0x4B414D21)
-    bpb[43:54] = b'KAM ESP    '
-    bpb[54:62] = b'FAT16   '
-    bpb[510:512] = b'\x55\xAA'
-    vol[0:SECTOR] = bpb
+class Geometry(NamedTuple):
+    sectors_per_cluster: int
+    sectors_per_fat: int
+    clusters: int
 
-    # --- FAT tables ---
-    for f in range(fats):
-        off = (reserved + f * sectors_per_fat) * SECTOR
-        struct.pack_into('<HHH', vol, off, 0xFFF8, 0xFFFF, 0xFFFF)
 
-    def fat_set(cluster, val):
-        for f in range(fats):
-            off = (reserved + f * sectors_per_fat) * SECTOR + cluster * 2
-            struct.pack_into('<H', vol, off, val)
+def cluster_count(total_sectors: int, spc: int, spf: int) -> int:
+    return (total_sectors - RESERVED - FATS * spf - ROOT_SECTORS) // spc
 
-    def cluster_off(cluster):
-        return (first_data + (cluster - 2) * sectors_per_cluster) * SECTOR
 
-    # Simple allocator for files + directories.
-    next_cluster = 2
-    root = bytearray(root_sectors * SECTOR)
+def pick_geometry(total_sectors: int) -> Geometry:
+    """Cluster size + FAT size: stay FAT16 (4085..65525 clusters)."""
+    choices = [(4, 256)]
+    for spc in (2, 1):
+        fat_bytes = (total_sectors // spc + 2) * 2
+        choices.append((spc, -(-fat_bytes // SECTOR)))
+    for spc, spf in choices:
+        clusters = cluster_count(total_sectors, spc, spf)
+        if 4085 <= clusters <= 65525:
+            return Geometry(spc, spf, clusters)
+    raise RuntimeError('volume size does not fit FAT16')
 
-    def alloc_chain(nbytes):
-        nonlocal next_cluster
-        ncl = max(1, (nbytes + sectors_per_cluster * SECTOR - 1) // (sectors_per_cluster * SECTOR))
-        start = next_cluster
-        for i in range(ncl):
-            c = next_cluster
-            nxt = c + 1 if i < ncl - 1 else 0xFFFF
-            fat_set(c, nxt)
-            next_cluster += 1
-        return start, ncl
 
-    def write_chain(start, data):
-        c = start
-        off = 0
-        while True:
-            base = cluster_off(c)
-            chunk = data[off:off + sectors_per_cluster * SECTOR]
-            vol[base:base + len(chunk)] = chunk
-            off += len(chunk)
-            # Read next from the first FAT.
-            foff = reserved * SECTOR + c * 2
-            nxt = struct.unpack_from('<H', vol, foff)[0]
-            if nxt >= 0xFFF8:
-                break
-            c = nxt
+def split_name(name: str) -> Tuple[str, str]:
+    base, dot, ext = name.upper().rpartition('.')
+    return (base, ext) if dot else (ext, '')
 
-    def dos_name(name):
-        name = name.upper()
-        if '.' in name:
-            base, ext = name.rsplit('.', 1)
-        else:
-            base, ext = name, ''
-        return (base[:8].ljust(8) + ext[:3].ljust(3)).encode('ascii')
 
-    def needs_lfn(name):
-        up = name.upper()
-        if '.' in up:
-            base, ext = up.rsplit('.', 1)
-        else:
-            base, ext = up, ''
-        return len(base) > 8 or len(ext) > 3
+def fits_short_name(name: str) -> bool:
+    base, ext = split_name(name)
+    return (1 <= len(base) <= 8 and len(ext) <= 3 and
+            '.' not in base and ' ' not in name)
 
-    def lfn_checksum(dos11):
-        s = 0
-        for b in dos11:
-            s = ((s >> 1) + ((s & 1) << 7) + b) & 0xFF
-        return s
 
-    def short_record(dos11, attr, cluster, size):
+def pack_short_name(base: str, ext: str) -> bytes:
+    return (base.ljust(8) + ext.ljust(3)).encode('ascii')
+
+
+def lfn_checksum(dos11: bytes) -> int:
+    s = 0
+    for b in dos11:
+        s = ((s >> 1) + ((s & 1) << 7) + b) & 0xFF
+    return s
+
+
+def short_record(dos11: bytes, attr: int, cluster: int, size: int) -> bytes:
+    rec = bytearray(32)
+    rec[0:11] = dos11
+    rec[11] = attr
+    struct.pack_into('<H', rec, 26, cluster)
+    struct.pack_into('<I', rec, 28, size)
+    return bytes(rec)
+
+
+def lfn_records(name: str, dos11: bytes) -> List[bytes]:
+    """Long name records in disk order: the record with the end of the name
+    comes first and carries the 0x40 flag, record 1 holds the first 13
+    characters and sits right before the short record."""
+    units = [ord(c) for c in name]
+    count = (len(units) + LFN_CHARS - 1) // LFN_CHARS
+    room = count * LFN_CHARS
+    units = (units + [0x0000] + [0xFFFF] * room)[:room]
+    recs = []
+    for seq in range(count, 0, -1):
+        part = units[(seq - 1) * LFN_CHARS:seq * LFN_CHARS]
         rec = bytearray(32)
-        rec[0:11] = dos11
-        rec[11] = attr
-        struct.pack_into('<H', rec, 20, 0)
-        struct.pack_into('<H', rec, 26, cluster)
-        struct.pack_into('<I', rec, 28, size)
-        return bytes(rec)
+        rec[0] = seq | (0x40 if seq == count else 0)
+        rec[11] = ATTR_LFN
+        rec[13] = lfn_checksum(dos11)
+        rec[1:11] = struct.pack('<5H', *part[0:5])
+        rec[14:26] = struct.pack('<6H', *part[5:11])
+        rec[28:32] = struct.pack('<2H', *part[11:13])
+        recs.append(bytes(rec))
+    return recs
 
-    def entry_records(name, attr, cluster, size):
-        """8.3 record, preceded by LFN records when the name needs them."""
-        dos11 = dos_name(name)
-        recs = []
-        if needs_lfn(name):
-            units = [ord(c) for c in name]
-            n = (len(units) + 12) // 13
-            padded = units + [0x0000] + [0xFFFF] * (n * 13 - len(units) - 1)
-            for e in range(n):
-                seq = n - e
-                if e == 0:
-                    seq |= 0x40
-                chunk13 = padded[e * 13:(e + 1) * 13]
-                rec = bytearray(32)
-                rec[0] = seq
-                rec[11] = 0x0F
-                rec[13] = lfn_checksum(dos11)
-                rec[1:11] = struct.pack('<5H', *chunk13[0:5])
-                rec[14:26] = struct.pack('<6H', *chunk13[5:11])
-                rec[28:32] = struct.pack('<2H', *chunk13[11:13])
-                recs.append(bytes(rec))
+
+class Directory:
+    """One directory table. It never grows past its initial size."""
+
+    def __init__(self, slots: int, cluster: int) -> None:
+        self.slots = slots
+        self.cluster = cluster
+        self.records: List[bytes] = []
+        self.short_names = set()
+        self.children: Dict[str, 'Directory'] = {}
+
+    def short_name(self, name: str) -> bytes:
+        base, ext = split_name(name)
+        if fits_short_name(name):
+            return pack_short_name(base, ext)
+        base = base.replace('.', '').replace(' ', '')
+        for n in range(1, 1000):
+            tail = f'~{n}'
+            dos11 = pack_short_name(base[:8 - len(tail)] + tail, ext[:3])
+            if dos11 not in self.short_names:
+                return dos11
+        raise RuntimeError('no free short name for ' + name)
+
+    def add(self, name: str, attr: int, cluster: int, size: int) -> None:
+        dos11 = self.short_name(name)
+        if dos11 in self.short_names:
+            raise RuntimeError('duplicate name: ' + name)
+        recs = [] if fits_short_name(name) else lfn_records(name, dos11)
         recs.append(short_record(dos11, attr, cluster, size))
-        return recs
+        if len(self.records) + len(recs) > self.slots:
+            raise RuntimeError('directory is full: ' + name)
+        self.short_names.add(dos11)
+        self.records += recs
 
-    def put_records(buf, max_slots, name, attr, cluster, size):
-        """Write an 8.3 record plus LFN records when needed, contiguously."""
-        recs = entry_records(name, attr, cluster, size)
-        n = len(recs)
-        for i in range(max_slots - n + 1):
-            if all(buf[(i + k) * 32] in (0x00, 0xE5) for k in range(n)):
-                for k, rec in enumerate(recs):
-                    o = (i + k) * 32
-                    buf[o:o + 32] = rec
-                return
-        raise RuntimeError('directory is full: ' + name)
+    def add_dot_records(self, parent_cluster: int) -> None:
+        self.records.append(short_record(b'.'.ljust(11), ATTR_DIR,
+                                         self.cluster, 0))
+        self.records.append(short_record(b'..'.ljust(11), ATTR_DIR,
+                                         parent_cluster, 0))
 
-    def root_add(name, attr, cluster, size):
-        put_records(root, root_entries, name, attr, cluster, size)
+    def to_bytes(self) -> bytes:
+        return b''.join(self.records).ljust(self.slots * 32, b'\x00')
 
-    # Directories: EFI, EFI/BOOT.
-    def make_dir():
-        start, _ = alloc_chain(sectors_per_cluster * SECTOR)
-        d = bytearray(sectors_per_cluster * SECTOR)
-        write_chain(start, d)
+
+class FatVolume:
+    """One FAT16 volume (no MBR)."""
+
+    def __init__(self, total_sectors: int, hidden_sectors: int) -> None:
+        self.geo = pick_geometry(total_sectors)
+        self.cluster_bytes = self.geo.sectors_per_cluster * SECTOR
+        self.first_data = (RESERVED + FATS * self.geo.sectors_per_fat +
+                           ROOT_SECTORS)
+        self.vol = bytearray(total_sectors * SECTOR)
+        self.vol[0:SECTOR] = self.boot_sector(total_sectors, hidden_sectors)
+        self.next_cluster = 2
+        self.fat_set(0, 0xFFF8)
+        self.fat_set(1, 0xFFFF)
+        self.root = Directory(ROOT_ENTRIES, 0)
+
+    def boot_sector(self, total_sectors: int, hidden_sectors: int) -> bytes:
+        bpb = bytearray(SECTOR)
+        small = total_sectors < 65536
+        bpb[0:3] = b'\xEB\x3C\x90'
+        bpb[3:11] = b'KAMBOOT '
+        struct.pack_into('<H', bpb, 11, SECTOR)
+        bpb[13] = self.geo.sectors_per_cluster
+        struct.pack_into('<H', bpb, 14, RESERVED)
+        bpb[16] = FATS
+        struct.pack_into('<H', bpb, 17, ROOT_ENTRIES)
+        struct.pack_into('<H', bpb, 19, total_sectors if small else 0)
+        bpb[21] = 0xF8
+        struct.pack_into('<H', bpb, 22, self.geo.sectors_per_fat)
+        struct.pack_into('<H', bpb, 24, 63)
+        struct.pack_into('<H', bpb, 26, 255)
+        struct.pack_into('<I', bpb, 28, hidden_sectors)
+        struct.pack_into('<I', bpb, 32, 0 if small else total_sectors)
+        bpb[36] = 0x80
+        bpb[38] = 0x29
+        struct.pack_into('<I', bpb, 39, 0x4B414D21)
+        bpb[43:54] = b'KAM ESP    '
+        bpb[54:62] = b'FAT16   '
+        bpb[510:512] = b'\x55\xAA'
+        return bytes(bpb)
+
+    def fat_set(self, cluster: int, val: int) -> None:
+        for f in range(FATS):
+            off = (RESERVED + f * self.geo.sectors_per_fat) * SECTOR
+            struct.pack_into('<H', self.vol, off + cluster * 2, val)
+
+    def cluster_off(self, cluster: int) -> int:
+        return (self.first_data +
+                (cluster - 2) * self.geo.sectors_per_cluster) * SECTOR
+
+    def alloc(self, nbytes: int) -> int:
+        """Reserve a contiguous chain, return its first cluster."""
+        count = max(1, -(-nbytes // self.cluster_bytes))
+        start = self.next_cluster
+        if start + count > self.geo.clusters + 2:
+            raise RuntimeError(
+                f'volume is full: {nbytes} bytes need {count} clusters, '
+                f'{self.geo.clusters + 2 - start} left')
+        for c in range(start, start + count - 1):
+            self.fat_set(c, c + 1)
+        self.fat_set(start + count - 1, END_OF_CHAIN)
+        self.next_cluster += count
         return start
 
-    efi_cl = make_dir()
-    boot_cl = make_dir()
-    root_add('EFI', 0x10, efi_cl, 0)
-    # BOOT entry inside EFI.
-    efi_data = bytearray(sectors_per_cluster * SECTOR)
-    efi_data[0:11] = dos_name('BOOT')
-    efi_data[11] = 0x10
-    struct.pack_into('<H', efi_data, 26, boot_cl)
-    write_chain(efi_cl, bytes(efi_data))
+    def write(self, cluster: int, data: bytes) -> None:
+        off = self.cluster_off(cluster)
+        self.vol[off:off + len(data)] = data
 
-    boot_entries = []
-    for fname, data in files:
-        start, _ = alloc_chain(len(data))
-        write_chain(start, data)
-        boot_entries.append((dos_name(os.path.basename(fname)), start, len(data)))
+    def subdir(self, parent: Directory, name: str) -> Directory:
+        key = name.upper()
+        if key not in parent.children:
+            child = Directory(self.cluster_bytes // 32,
+                              self.alloc(self.cluster_bytes))
+            child.add_dot_records(parent.cluster)
+            parent.add(name, ATTR_DIR, child.cluster, 0)
+            parent.children[key] = child
+        return parent.children[key]
 
-    boot_data = bytearray(sectors_per_cluster * SECTOR)
-    for i, (dn, cl, sz) in enumerate(boot_entries):
-        o = i * 32
-        boot_data[o:o + 11] = dn
-        boot_data[o + 11] = 0x20
-        struct.pack_into('<H', boot_data, o + 26, cl)
-        struct.pack_into('<I', boot_data, o + 28, sz)
-    write_chain(boot_cl, bytes(boot_data))
+    def add_file(self, path: str, data: bytes) -> None:
+        *dirs, leaf = path.split('/')
+        parent = self.root
+        for name in dirs:
+            parent = self.subdir(parent, name)
+        cluster = self.alloc(len(data))
+        self.write(cluster, data)
+        parent.add(leaf, ATTR_FILE, cluster, len(data))
 
-    # Generic extras: 'NAME.EXT' goes to root, 'A/B/NAME.EXT' nested.
-    # The EFI dir already exists (BOOT setup above); reuse it instead of
-    # shadowing it with a duplicate entry.
-    dir_bufs = {'EFI': [efi_cl, efi_data]}
+    def write_dirs(self, parent: Directory) -> None:
+        for child in parent.children.values():
+            self.write(child.cluster, child.to_bytes())
+            self.write_dirs(child)
 
-    def find_in_buf(buf, ent):
-        for i in range(len(buf) // 32):
-            o = i * 32
-            if buf[o] == 0x00:
-                break
-            if buf[o] == 0xE5:
-                continue
-            if bytes(buf[o:o + 11]) == ent and (buf[o + 11] & 0x10):
-                return struct.unpack_from('<H', buf, o + 26)[0]
-        return None
-
-    def ensure_dir(prefix):
-        if prefix in dir_bufs:
-            return dir_bufs[prefix]
-        parent, sep, leaf = prefix.rpartition('/')
-        if sep:
-            _, pbuf = ensure_dir(parent)
-            on_root = False
-        else:
-            pbuf = root
-            on_root = True
-        ent = dos_name(leaf)
-        cl = find_in_buf(pbuf, ent)
-        if cl is None:
-            cl = make_dir()
-            buf = bytearray(sectors_per_cluster * SECTOR)
-            if on_root:
-                root_add(leaf, 0x10, cl, 0)
-            else:
-                put_records(pbuf, len(pbuf) // 32, leaf, 0x10, cl, 0)
-        else:
-            buf = None
-            for c, b in dir_bufs.values():
-                if c == cl:
-                    buf = b
-                    break
-            if buf is None:
-                raise RuntimeError('untracked existing dir: ' + prefix)
-        dir_bufs[prefix] = [cl, buf]
-        return dir_bufs[prefix]
-
-    for fatpath, data in (extras or []):
-        parts = fatpath.split('/')
-        start, _ = alloc_chain(len(data))
-        write_chain(start, data)
-        if len(parts) == 1:
-            root_add(parts[0], 0x20, start, len(data))
-        else:
-            _, buf = ensure_dir('/'.join(parts[:-1]))
-            put_records(buf, len(buf) // 32, parts[-1], 0x20, start,
-                        len(data))
-    for cl, buf in dir_bufs.values():
-        write_chain(cl, bytes(buf))
-
-    # Optional shell fallback: the UEFI shell auto-runs STARTUP.NSH.
-    # Needed for QEMU hard disks (non-removable, no auto Boot#### entry).
-    if startup_nsh:
-        data = startup_nsh.encode('ascii')
-        start, _ = alloc_chain(len(data))
-        write_chain(start, data)
-        root_add('STARTUP.NSH', 0x20, start, len(data))
-
-    # Root dir lives in the 32 sectors right before the data region.
-    root_off = (first_data - root_sectors) * SECTOR
-    vol[root_off:root_off + root_sectors * SECTOR] = root
-    return bytes(vol)
+    def to_bytes(self) -> bytes:
+        self.write_dirs(self.root)
+        # The root dir lives in the 32 sectors right before the data region.
+        off = (self.first_data - ROOT_SECTORS) * SECTOR
+        self.vol[off:off + ROOT_SECTORS * SECTOR] = self.root.to_bytes()
+        return bytes(self.vol)
 
 
-def build_disk(vol, vol2=None):
+def build_volume(files: FileList, total_sectors: int,
+                 hidden_sectors: int) -> bytes:
+    """Build one FAT16 volume holding files as (path, data) pairs."""
+    vol = FatVolume(total_sectors, hidden_sectors)
+    for path, data in files:
+        vol.add_file(path, data)
+    return vol.to_bytes()
+
+
+def data_start(esp_sectors: int) -> int:
+    """First sector of partition 2: the next 1MB boundary."""
+    return -(-(PART_START + esp_sectors) // 2048) * 2048
+
+
+def build_disk(vol: bytes, vol2: Optional[bytes] = None) -> bytes:
     """Wrap volumes in an MBR partitioned disk: partition 1 bootable ESP,
     optional partition 2 data. vol2 starts on a 1MB boundary."""
-    if len(vol) % SECTOR != 0:
-        raise RuntimeError('volume 1 misaligned')
-    vol1_sec = len(vol) // SECTOR
-    parts = [(0x80, PART_START, vol1_sec)]
-    total = PART_START + vol1_sec
+    parts = [(0x80, PART_START, vol)]
     if vol2 is not None:
-        if len(vol2) % SECTOR != 0:
-            raise RuntimeError('volume 2 misaligned')
-        start2 = (total + 2048 - 1) // 2048 * 2048
-        parts.append((0x00, start2, len(vol2) // SECTOR))
-        total = start2 + len(vol2) // SECTOR
-    # --- MBR with FAT16-LBA partitions ---
-    disk_sectors = total
-    img = bytearray(disk_sectors * SECTOR)
-    mbr = bytearray(SECTOR)
-    struct.pack_into('<I', mbr, 440, 0x4B414D21)  # disk signature
-    # Partition entries at 446/462: bootable ESP first, data second.
-    for i, (flag, start, size) in enumerate(parts):
+        parts.append((0x00, data_start(len(vol) // SECTOR), vol2))
+    _, last_start, last_vol = parts[-1]
+    img = bytearray(last_start * SECTOR + len(last_vol))
+    struct.pack_into('<I', img, 440, 0x4B414D21)  # disk signature
+    for i, (flag, start, data) in enumerate(parts):
         p = 446 + i * 16
-        mbr[p + 0] = flag          # boot flag
-        mbr[p + 1:p + 4] = b'\xFF\xFF\xFF'  # start CHS (LBA-only)
-        mbr[p + 4] = 0x0E          # FAT16 LBA
-        mbr[p + 5:p + 8] = b'\xFF\xFF\xFF'  # end CHS (LBA-only)
-        struct.pack_into('<I', mbr, p + 8, start)
-        struct.pack_into('<I', mbr, p + 12, size)
-    mbr[510:512] = b'\x55\xAA'
-    img = bytearray(total * SECTOR)
-    img[0:SECTOR] = mbr
-    img[PART_START * SECTOR:PART_START * SECTOR + len(vol)] = vol
-    if vol2 is not None:
-        img[parts[1][1] * SECTOR:parts[1][1] * SECTOR + len(vol2)] = vol2
+        img[p + 0] = flag
+        img[p + 1:p + 4] = b'\xFF\xFF\xFF'  # start CHS (LBA-only)
+        img[p + 4] = 0x0E                   # FAT16 LBA
+        img[p + 5:p + 8] = b'\xFF\xFF\xFF'  # end CHS (LBA-only)
+        struct.pack_into('<I', img, p + 8, start)
+        struct.pack_into('<I', img, p + 12, len(data) // SECTOR)
+        img[start * SECTOR:start * SECTOR + len(data)] = data
+    img[510:512] = b'\x55\xAA'
     return bytes(img)
 
 
-def main():
+def output_problem(path: str, force: bool) -> Optional[str]:
+    """Why path must not be written, or None."""
+    exists = os.path.exists(path)
+    if path.startswith('/dev/') or (exists and not os.path.isfile(path)):
+        return f'refusing device path {path}'
+    if exists and not force:
+        return f'{path} exists (use --force)'
+    return None
+
+
+def read_file(path: str) -> bytes:
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+def read_extras(items: List[str]) -> FileList:
+    """SRC:FATPATH arguments to (FATPATH, data) pairs."""
+    out = []
+    for item in items:
+        src, _, dst = item.partition(':')
+        out.append((dst, read_file(src)))
+    return out
+
+
+def loader_files(a: argparse.Namespace) -> FileList:
+    out = []
+    if a.x64:
+        out.append(('EFI/BOOT/BOOTX64.EFI', read_file(a.x64)))
+    if a.aa64:
+        out.append(('EFI/BOOT/BOOTAA64.EFI', read_file(a.aa64)))
+    return out
+
+
+def startup_script(loaders: FileList) -> FileList:
+    """The UEFI shell auto-runs STARTUP.NSH: a fallback for firmware
+    without an automatic Boot#### entry."""
+    path = loaders[0][0].replace('/', '\\')
+    return [('STARTUP.NSH', f'\\{path}\r\n'.encode('ascii'))]
+
+
+def build_image(a: argparse.Namespace, files: FileList) -> bytes:
+    if a.superfloppy:
+        return build_volume(files, a.sectors, 0)
+    vol2 = None
+    if a.data_mb:
+        vol2 = build_volume(read_extras(a.data_extra), a.data_mb * 2048,
+                            data_start(a.sectors))
+    return build_disk(build_volume(files, a.sectors, PART_START), vol2)
+
+
+def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', required=True)
     ap.add_argument('--x64', default=None)
@@ -343,63 +353,35 @@ def main():
                     help='data partition file as SRC:FATPATH (repeatable)')
     ap.add_argument('--force', action='store_true',
                     help='overwrite an existing output file')
-    a = ap.parse_args()
-    if a.out.startswith('/dev/') or (
-            os.path.exists(a.out) and not os.path.isfile(a.out)):
-        print(f'mkesp: refusing device path {a.out}', file=sys.stderr)
+    return ap.parse_args()
+
+
+def usage_problem(a: argparse.Namespace) -> Optional[str]:
+    """Why the arguments cannot give an image, or None."""
+    if a.superfloppy and a.data_mb:
+        return '--data-mb needs partitions'
+    if not (a.x64 or a.aa64 or a.extra):
+        return 'no EFI files to add'
+    return output_problem(a.out, a.force)
+
+
+def main() -> int:
+    a = parse_args()
+    problem = usage_problem(a)
+    if problem:
+        print(f'mkesp: {problem}', file=sys.stderr)
         return 1
-    if os.path.exists(a.out):
-        st = os.stat(a.out)
-        if statmod.S_ISBLK(st.st_mode) or statmod.S_ISCHR(st.st_mode):
-            print(f'mkesp: refusing device path {a.out}', file=sys.stderr)
-            return 1
-        if not a.force:
-            print(f'mkesp: {a.out} exists (use --force)', file=sys.stderr)
-            return 1
-    files = []
-    if a.x64:
-        with open(a.x64, 'rb') as f:
-            files.append(('BOOTX64.EFI', f.read()))
-    if a.aa64:
-        with open(a.aa64, 'rb') as f:
-            files.append(('BOOTAA64.EFI', f.read()))
-    if not files and not a.extra:
-        print('mkesp: no EFI files to add', file=sys.stderr)
-        return 1
-    first = files[0][0] if files else None
-    nsh = f'\\EFI\\BOOT\\{first}\r\n' if (a.startup_nsh and first) else None
-    extras = []
-    for item in a.extra:
-        src, _, dst = item.partition(':')
-        with open(src, 'rb') as f:
-            extras.append((dst, f.read()))
-    vol = build_volume(files, total_sectors=a.sectors, startup_nsh=nsh,
-                       extras=extras)
-    if a.superfloppy:
-        if a.data_mb:
-            print('mkesp: --data-mb needs partitions', file=sys.stderr)
-            return 1
-        img = vol
-        expect = a.sectors
-    else:
-        vol2 = None
-        if a.data_mb:
-            data_extras = []
-            for item in a.data_extra:
-                src, _, dst = item.partition(':')
-                with open(src, 'rb') as f:
-                    data_extras.append((dst, f.read()))
-            vol2 = build_volume([], total_sectors=a.data_mb * 2048,
-                                extras=data_extras)
-        img = build_disk(vol, vol2)
-        expect = len(img) // SECTOR
-    assert len(img) == expect * SECTOR, len(img)
+    loaders = loader_files(a)
+    files = loaders + read_extras(a.extra)
+    if a.startup_nsh and loaders:
+        files += startup_script(loaders)
+    img = build_image(a, files)
     os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
     with open(a.out, 'wb') as f:
         f.write(img)
-    print(f'mkesp: {a.out} ({len(img)//1024//1024}MB, '
-          f'{len(files) + len(extras)} files)')
+    print(f'mkesp: {a.out} ({len(img)//1024//1024}MB, {len(files)} files)')
     return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())

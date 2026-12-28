@@ -350,6 +350,7 @@ $(BUILD)/unittest: tests/unittest.c src/uefi/iso.c src/uefi/config.c src/uefi/sh
 
 unittest: testiso esp $(BUILD)/unittest
 	./$(BUILD)/unittest
+	python3 tests/test_tools.py
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO \
 	  --extra $(BUILD)/test.iso:KAM/VERYLONGNAME.TXT
