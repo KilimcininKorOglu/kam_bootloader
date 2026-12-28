@@ -165,6 +165,14 @@ static kam_usize kam_menu_moved(const kam_menu_t *m, kam_u32 key) {
     }
 }
 
+/* Esc: one menu up. */
+static kam_usize kam_menu_leave(kam_menu_t *m) {
+    if (m->open == 0)
+        return m->list->inner ? KAM_MENU_BACK : KAM_MENU_STAY;
+    kam_menu_open(m, 0, m->back);
+    return KAM_MENU_STAY;
+}
+
 kam_usize kam_menu_input(kam_menu_t *m, kam_u32 key) {
     kam_usize item = kam_menu_hotkey(m, key);
     if (m->count == 0)
@@ -173,10 +181,8 @@ kam_usize kam_menu_input(kam_menu_t *m, kam_u32 key) {
         item = m->sel;
     if (item != KAM_MENU_STAY)
         return kam_menu_choose(m, item);
-    if ((key == KAM_KEY_ESC || key == KAM_KEY_BACKSPACE) && m->open != 0) {
-        kam_menu_open(m, 0, m->back);
-        return KAM_MENU_STAY;
-    }
+    if (key == KAM_KEY_ESC || key == KAM_KEY_BACKSPACE)
+        return kam_menu_leave(m);
     m->sel = kam_menu_moved(m, key);
     kam_menu_scroll(m);
     return KAM_MENU_STAY;

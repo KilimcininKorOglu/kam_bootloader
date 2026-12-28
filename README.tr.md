@@ -20,11 +20,13 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   üstü).
 - BIOS'ta 64 bit Linux çekirdekleri, initrd ve komut satırıyla birlikte
   Linux'un 64 bit açılış protokolüyle başlar.
-- ISO dosyaları (yalnızca UEFI): KAM imajı denetler, RAM'e kopyalar,
-  firmware'e CD sürücüsü olarak tanıtır ve içindeki varsayılan
-  yükleyiciyi başlatır. Bunun için ISO boyutu kadar boş RAM ve RAM disk
-  destekleyen bir firmware (UEFI 2.6) gerekir. Bazı kurulum programları
-  dosyalarını böyle bir sürücüde bulamaz.
+- ISO dosyasındaki canlı Linux sistemleri UEFI'de ve BIOS'ta, ISO RAM'e
+  kopyalanmadan başlar. ISO'nun açılış seçenekleri ayrı bir menüde görünür.
+- Diğer ISO dosyaları (yalnızca UEFI): KAM imajı RAM'e kopyalar, firmware'e
+  CD sürücüsü olarak tanıtır ve içindeki varsayılan yükleyiciyi başlatır.
+  Bunun için ISO boyutu kadar boş RAM ve RAM disk destekleyen bir firmware
+  (UEFI 2.6) gerekir. Bazı kurulum programları dosyalarını böyle bir sürücüde
+  bulamaz.
 - Windows yerleşim tespiti, GOP başlık resmi.
 - Statik `KAM/KAM.INI` yapılandırması (etiketler, zaman aşımı, varsayılan
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
@@ -133,6 +135,7 @@ piksellerini doğrular.
 | `test-iso-x64`, `test-iso-aa64`                                                          | ISO9660 + El Torito denetimi                                                                                                                                                                                        |
 | `test-isoboot-x64`                                                                       | ISO içindeki yükleyici RAM diskten başlar                                                                                                                                                                           |
 | `test-isobig-x64`                                                                        | Boş RAM'den büyük ISO için mesaj gösterilir                                                                                                                                                                         |
+| `test-live-x64`, `test-live-aa64`, `test-livefat-x64`, `test-livefat-aa64`, `test-bios-live` | ISO dosyasındaki canlı Linux sistemi: menüsü, varsayılan girdisi, satır düzenleme ve parola; ISO ext4'te ve FAT'te                                                                                                  |
 | `test-config-x64`, `test-config-aa64`                                                    | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                                                                                 |
 | `test-win-x64`                                                                           | Windows yerleşim tespiti                                                                                                                                                                                            |
 | `test-linux-x64`, `test-linux-aa64`                                                      | Linux girişi: komut satırı ve initrd çekirdeğe ulaşır                                                                                                                                                               |
@@ -189,6 +192,8 @@ piksellerini doğrular.
 make test-linux-real-bios KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+make test-live-real-x64 ISO=debian-live-13.8.0-amd64-standard.iso
+make test-live-real-bios ISO=debian-live-13.8.0-amd64-standard.iso
 ```
 
 ## Linux sistemine kurulum
@@ -371,6 +376,39 @@ path \KAM\VMLINUZ.OLD
   arar. Bunların altındaki snapshot'ların içine bakmaz.
 - KAM, UEFI'de Linux bölümlerinin kök dizinindeki ve `/boot` dizinindeki
   `KERNEL.ELF`, `.EFI` ve `.ISO` dosyalarını da listeler.
+
+### ISO dosyasındaki canlı Linux sistemleri
+
+ISO'yu KAM'ın okuyabildiği bir bölüme koyun. FAT 4 GB'tan büyük dosya kabul
+etmez, ext4 eder. KAM, UEFI'de ISO dosyalarını alışılmış yerlerde kendisi
+bulur. BIOS'ta veya başka bir yerdeki dosya için `KAM.INI` dosyasına bir girdi
+yazın:
+
+```ini
+[iso]
+label Ubuntu 26.04
+volume 1234-ABCD
+path /iso/ubuntu-26.04.1-desktop-amd64.iso
+```
+
+- ISO menüde tek satırdır. Seçtiğinizde ikinci bir menü ISO'nun kendi
+  girdilerini gösterir, örneğin "Try or Install" ve "Safe graphics". Esc geri
+  döner. Ana menünün geri sayımı burada da geçerlidir, süre dolunca ISO'nun
+  varsayılan girdisi başlar. `e` tuşu seçenekleri değiştirir.
+- KAM bu girdileri ISO'daki `boot/grub/loopback.cfg` dosyasından okur. Ubuntu
+  26.04, Debian 13 live, Fedora Workstation 44 ve Arch Linux ile denendi. Bu
+  dosyası olmayan ISO, UEFI'de RAM'e kopyalanır, BIOS'ta açılmaz.
+- KAM çekirdeği ve initrd dosyasını ISO'dan okur. Ardından canlı sistem ISO
+  dosyasını kendisi arar. Bu yüzden ISO'nun yolunda boşluk veya tırnak
+  olmamalı, disk şifreli olmamalıdır. LVM mantıksal bölümündeki ISO'yu Ubuntu
+  ve Fedora bulur, Debian ve Arch bulamaz. btrfs'te dosya varsayılan alt
+  birimde olmalıdır.
+- Secure Boot açıkken bilgisayarınızdaki shim, ISO'daki çekirdeğin üreticisini
+  tanımayabilir. KAM bu durumda UEFI'de ISO'yu RAM'e kopyalar ve ISO'nun kendi
+  yükleyicisini başlatır.
+- KAM, seçeneklerinde ISO'nun yeri yazmayan girdileri göstermez, çünkü o
+  girdilerin sistemi dosyalarını bulamaz. Debian live ISO'sunun "Start
+  installer" girdileri böyledir.
 
 ### Şifreli diskler
 

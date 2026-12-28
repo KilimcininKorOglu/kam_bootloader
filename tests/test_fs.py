@@ -749,7 +749,9 @@ class IsoTest(FixtureTest):
         r = fscheck(img)
         self.assertEqual(r.stdout.splitlines()[0],
                          'mount iso9660 uuid= label=KAM_LIVE')
-        self.assertEqual(sorted(r.stdout.splitlines()[1:]),
+        # xorriso adds the El Torito catalog.
+        self.assertEqual(sorted(x for x in r.stdout.splitlines()[1:]
+                                if '/boot.catalog ' not in x),
                          expected(self.trees['live']))
 
     def test_joliet(self) -> None:

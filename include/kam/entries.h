@@ -61,6 +61,7 @@ typedef struct kam_list {
     kam_usize count;
     kam_usize skipped; /* values and entries that did not fit */
     kam_usize used;    /* of pool */
+    int inner;         /* Esc leaves the menu: another one is around it */
     kam_u16 pool[KAM_LIST_POOL];
 } kam_list_t;
 

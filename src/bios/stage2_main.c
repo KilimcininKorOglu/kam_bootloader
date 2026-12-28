@@ -19,6 +19,7 @@
 #include "kam/edit.h"
 #include "kam/elf.h"
 #include "kam/fs.h"
+#include "kam/isolive.h"
 #include "kam/menu.h"
 #include "kam/lvm.h"
 #include "kam/part.h"
@@ -542,18 +543,18 @@ static const kam_screen_t kam_scr = {
     0,           KAM_VGA_COLS, KAM_VGA_ROWS, kam_scr_clear,
     kam_scr_print, kam_scr_key, kam_scr_tick, kam_scr_cursor};
 
-static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice,
-                                   int *edit) {
-    kam_usize sel = kam_state_default(&kam_cfg);
+/* sel: the entry for the countdown. */
+static kam_usize kam_menu(const kam_list_t *list, kam_usize timeout,
+                          kam_usize sel, const char *notice, int *edit) {
     *edit = 0;
     if (timeout != 0 || sel == KAM_MENU_STAY) {
         kam_last_second = kam_seconds();
-        sel = kam_menu_run(&kam_scr, &kam_cfg.list, timeout, sel, notice,
-                           edit);
-        if (!*edit || kam_cfg.has_pw) /* else the editor comes at once */
+        sel = kam_menu_run(&kam_scr, list, timeout, sel, notice, edit);
+        /* The editor comes at once, unless a password is in between. */
+        if (!*edit || (kam_cfg.has_pw && !list->inner))
             kam_scr_close();
     }
-    return &kam_cfg.list.entries[sel];
+    return sel;
 }
 
 /* Change the command line of e, a copy of the entry in the menu. Returns 0
@@ -584,6 +585,68 @@ static const char *kam_prepare_entry(kam_entry_t *e, int edit) {
         e->cmdline = line;
     }
     return edit ? kam_edit_entry(e) : 0;
+}
+
+/* ---------------- menu of an ISO ---------------- */
+
+static kam_vol_t kam_iso_vol; /* the volume with the ISO */
+static kam_loop_t kam_iso_loop;
+static kam_blk_t kam_iso_blk;
+static kam_fs_t kam_iso_fs;
+static kam_list_t kam_iso_list;
+
+/* The volume of an ISO entry. kam_iso_vol keeps it for the kernel, because
+ * kam_picked changes with every look at the other volumes. */
+static kam_fs_t *kam_iso_volume(const kam_entry_t *e) {
+    if (e->volume[0] == 0 || kam_fs_is(&kam_own.fs, e->volume))
+        return &kam_own.fs;
+    return kam_mount_named(&kam_iso_vol, e->volume) ? &kam_iso_vol.fs : 0;
+}
+
+/* Read the entries of the ISO e. Returns 0, or why it cannot start. */
+static const char *kam_iso_open(const kam_entry_t *e, kam_usize *def) {
+    static kam_iso_host_t host;
+    const char *why;
+    kam_iso_loop.fs = kam_iso_volume(e);
+    if (!kam_iso_loop.fs)
+        return "KAM: no such volume on the boot drive";
+    if (kam_fs_find(kam_iso_loop.fs, e->path, &kam_iso_loop.file) !=
+            KAM_FS_OK ||
+        kam_iso_loop.file.type != KAM_NODE_FILE)
+        return "KAM: iso file missing";
+    kam_loop_blk(&kam_iso_blk, &kam_iso_loop);
+    if (kam_iso9660_mount(&kam_iso_fs, &kam_iso_blk) != KAM_FS_OK)
+        return "KAM: bad ISO image";
+    why = kam_iso_place(kam_iso_loop.fs, e->path, &host);
+    if (why)
+        return why;
+    *def = kam_iso_entries(&kam_iso_fs, &host, "pc", &kam_iso_list);
+    return *def == KAM_MENU_STAY ? KAM_ISO_NO_MENU : 0;
+}
+
+/* Let the user choose from the entries of the ISO e, with the countdown of
+ * the main menu. Returns 0 when e can start, it is the chosen entry then.
+ * Else the notice for the main menu. */
+static const char *kam_iso_menu(kam_entry_t *e) {
+    kam_usize timeout = kam_cfg.timeout, def, sel, i;
+    const char *notice = kam_iso_open(e, &def);
+    kam_entry_t pick;
+    int edit;
+    if (notice)
+        return notice;
+    notice = "";
+    do {
+        sel = kam_menu(&kam_iso_list, timeout, def, notice, &edit);
+        if (sel == KAM_MENU_BACK)
+            return "";
+        pick = kam_iso_list.entries[sel];
+        timeout = KAM_MENU_FOREVER;
+        notice = edit ? kam_edit_entry(&pick) : 0;
+    } while (notice);
+    for (i = 0; i < KAM_ID_BYTES; i++)
+        pick.id[i] = e->id[i]; /* STATE remembers the ISO */
+    *e = pick;
+    return 0;
 }
 
 /* ---------------- password ---------------- */
@@ -689,18 +752,28 @@ static const char *kam_boot_elf(const kam_entry_t *e, kam_fs_t *fs) {
 }
 
 /* Only returns when the entry cannot start, with the reason. */
-static const char *kam_boot(const kam_entry_t *e) {
-    kam_fs_t *fs;
+static const char *kam_boot(const kam_entry_t *e, kam_fs_t *fs) {
     kam_node_t f;
-    if (e->kind != KAM_ENTRY_ELF && e->kind != KAM_ENTRY_LINUX)
-        return "KAM: this entry needs UEFI";
-    fs = kam_entry_volume(e);
     if (!fs)
         return "KAM: no such volume on the boot drive";
     if (kam_fs_find(fs, e->path, &f) == KAM_FS_OK)
         kam_remember_start(&kam_disk, e);
     return e->kind == KAM_ENTRY_LINUX ? kam_boot_linux(e, fs)
                                       : kam_boot_elf(e, fs);
+}
+
+/* Start the entry of the main menu. Returns the notice for the menu. */
+static const char *kam_start_entry(kam_entry_t *e, int edit) {
+    const char *why = kam_prepare_entry(e, edit);
+    if (why)
+        return why;
+    if (e->kind == KAM_ENTRY_ISO) {
+        why = kam_iso_menu(e);
+        return why ? why : kam_boot(e, &kam_iso_fs);
+    }
+    if (e->kind != KAM_ENTRY_ELF && e->kind != KAM_ENTRY_LINUX)
+        return "KAM: this entry needs UEFI";
+    return kam_boot(e, kam_entry_volume(e));
 }
 
 /* Tables of pointers hold addresses for a program at 0. */
@@ -739,15 +812,15 @@ kam_bios_main(const kam_handoff_t *hand) {
     /* An entry that cannot start leads back to the menu. */
     for (timeout = kam_cfg.timeout;; timeout = KAM_MENU_FOREVER) {
         int edit;
-        kam_entry_t e = *kam_menu(timeout, notice, &edit);
+        kam_usize sel = kam_menu(&kam_cfg.list, timeout,
+                                 kam_state_default(&kam_cfg), notice, &edit);
+        kam_entry_t e = kam_cfg.list.entries[sel];
         if (e.kind == KAM_ENTRY_UNLOCK) {
             notice = kam_unlock_entry(&e);
             kam_build_list(config);
             continue;
         }
         kam_password_gate(); /* counts for one start, also an edited one */
-        notice = kam_prepare_entry(&e, edit);
-        if (!notice)
-            notice = kam_boot(&e);
+        notice = kam_start_entry(&e, edit);
     }
 }

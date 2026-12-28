@@ -93,14 +93,14 @@ static int kam_has_input(const kam_system_table_t *st) {
 
 /* The editor follows at once. The screen stays as it is until then: an empty
  * one in between would flicker. */
-static int kam_edit_next(int edit) {
-    return edit && !kam_cfg.has_pw;
+static int kam_edit_next(const kam_list_t *list, int edit) {
+    return edit && (!kam_cfg.has_pw || list->inner);
 }
 
-/* Returns the chosen entry, or the default one when nobody can choose. */
-static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
+/* Returns the chosen entry, or sel when nobody can choose. */
+static kam_usize kam_menu(kam_system_table_t *st, const kam_list_t *list,
+                          kam_usize timeout, kam_usize sel,
                           const char *notice, int *edit) {
-    kam_usize sel = kam_state_default(&kam_cfg);
     kam_screen_t scr;
     *edit = 0;
     if (timeout == 0 && sel != KAM_MENU_STAY) {
@@ -110,8 +110,8 @@ static kam_usize kam_menu(kam_system_table_t *st, kam_usize timeout,
             kam_stop("KAM: no console for a passphrase, halting.\n");
         kam_log("KAM: no console for a menu, booting default.\n");
     } else {
-        sel = kam_menu_run(&scr, &kam_cfg.list, timeout, sel, notice, edit);
-        if (!kam_edit_next(*edit))
+        sel = kam_menu_run(&scr, list, timeout, sel, notice, edit);
+        if (!kam_edit_next(list, *edit))
             kam_screen_close(&scr);
     }
     return sel;
@@ -232,11 +232,15 @@ static kam_status_t kam_read_file(kam_ctx_t *c, const kam_char16 *path,
     return s;
 }
 
+/* LoadImage gives these for a file that Secure Boot does not trust. */
+static int kam_untrusted(kam_status_t s) {
+    return s == KAM_EFI_ACCESS_DENIED || s == KAM_EFI_SECURITY_VIOLATION;
+}
+
 static const char *kam_status_text(kam_status_t s) {
     if (s == KAM_EFI_NOT_FOUND)
         return " missing";
-    /* LoadImage gives these for a file that Secure Boot does not trust. */
-    if (s == KAM_EFI_ACCESS_DENIED || s == KAM_EFI_SECURITY_VIOLATION)
+    if (kam_untrusted(s))
         return " refused, not signed with a trusted key";
     return " unreadable";
 }
@@ -1030,6 +1034,95 @@ static const char *kam_prepare_entry(kam_ctx_t *c, kam_entry_t *e, int edit) {
     return edit ? kam_edit_entry(c, e) : 0;
 }
 
+/* ---------------- menu of an ISO ---------------- */
+
+static kam_list_t kam_iso_list;
+static kam_entry_t kam_iso_whole; /* the ISO of the chosen entry */
+static int kam_iso_chosen;
+
+/* The ISO of an entry as an open file. */
+static kam_file_proto_t *kam_iso_file(kam_ctx_t *c, const kam_entry_t *e) {
+    kam_file_proto_t *root = 0, *f = 0;
+    if (!e->dev || KAM_EFI_ERROR(kam_fs_open_volume(c->bs, e->dev, &root)) ||
+        !root)
+        return 0;
+    if (KAM_EFI_ERROR(root->open(root, &f, e->path, KAM_EFI_FILE_MODE_READ,
+                                 0)))
+        f = 0;
+    root->close(root);
+    return f;
+}
+
+/* Read the entries of the ISO e. Returns the one for the countdown, or
+ * KAM_MENU_STAY when the ISO has to go into RAM. */
+static kam_usize kam_iso_open(kam_ctx_t *c, const kam_entry_t *e) {
+    static kam_iso_host_t host;
+    kam_file_proto_t *f = kam_iso_file(c, e);
+    kam_usize def = KAM_MENU_STAY, i;
+    const char *why;
+    kam_handle_t dev = 0;
+    kam_fs_t *fs;
+    if (!f) /* the start tells what is wrong */
+        return KAM_MENU_STAY;
+    why = kam_fsdrv_place(c->bs, e->dev, e->path, &host);
+    fs = kam_fsdrv_iso(c->bs, e->dev, f, &dev);
+    if (fs && !why) {
+        def = kam_iso_entries(fs, &host, "efi", &kam_iso_list);
+        why = KAM_ISO_NO_MENU;
+    }
+    for (i = 0; i < kam_iso_list.count; i++)
+        kam_iso_list.entries[i].dev = dev;
+    if (def == KAM_MENU_STAY) {
+        kam_fsdrv_iso_close(c->bs);
+        kam_log(why ? why : KAM_ISO_NO_MENU);
+        kam_log("\n");
+    }
+    return def;
+}
+
+/* Let the user choose from the entries of the ISO e. The countdown of the
+ * main menu counts here too, so an ISO can start without a user. Returns 0
+ * when e can start: it is the chosen entry then, or still the ISO when that
+ * has no menu. Else the notice for the main menu. */
+static const char *kam_iso_menu(kam_ctx_t *c, kam_entry_t *e) {
+    kam_usize def = kam_iso_open(c, e), timeout = kam_cfg.timeout, sel, i;
+    const char *notice = "";
+    kam_entry_t pick;
+    int edit;
+    if (def == KAM_MENU_STAY)
+        return 0;
+    do {
+        sel = kam_menu(c->st, &kam_iso_list, timeout, def, notice, &edit);
+        if (sel == KAM_MENU_BACK) {
+            kam_fsdrv_iso_close(c->bs);
+            return "";
+        }
+        pick = kam_iso_list.entries[sel];
+        timeout = KAM_MENU_FOREVER;
+        notice = edit ? kam_edit_entry(c, &pick) : 0;
+    } while (notice);
+    for (i = 0; i < KAM_ID_BYTES; i++)
+        pick.id[i] = e->id[i]; /* STATE remembers the ISO */
+    kam_iso_whole = *e;
+    kam_iso_chosen = 1;
+    *e = pick;
+    return 0;
+}
+
+/* Start e. With Secure Boot, the shim of this computer may not know the
+ * maker of a kernel on an ISO. The ISO has a loader that the firmware
+ * trusts and that knows the kernel: start this one from RAM. */
+static kam_status_t kam_start_entry(kam_ctx_t *c, const kam_entry_t *e) {
+    kam_status_t s = kam_boot_entry(c, e);
+    if (!kam_iso_chosen || !kam_untrusted(s))
+        return s;
+    kam_log("KAM: trying the loader of the ISO\n");
+    c->root->close(c->root);
+    c->root = c->own_root;
+    kam_fsdrv_iso_close(c->bs);
+    return kam_boot_entry(c, &kam_iso_whole);
+}
+
 /* The entries of all disks behind those of KAM.INI. */
 static void kam_build_list(kam_ctx_t *c, kam_list_place_t config) {
     kam_list_back(&kam_cfg.list, config);
@@ -1047,7 +1140,9 @@ static void kam_choose(kam_ctx_t *c, kam_list_place_t config,
     const char *notice = "";
     int edit;
     for (;;) {
-        *e = kam_cfg.list.entries[kam_menu(c->st, timeout, notice, &edit)];
+        *e = kam_cfg.list.entries[kam_menu(c->st, &kam_cfg.list, timeout,
+                                           kam_state_default(&kam_cfg),
+                                           notice, &edit)];
         timeout = KAM_MENU_FOREVER;
         if (e->kind == KAM_ENTRY_UNLOCK) {
             notice = kam_unlock_entry(c, e);
@@ -1056,6 +1151,8 @@ static void kam_choose(kam_ctx_t *c, kam_list_place_t config,
         }
         kam_password_gate(c->st);
         notice = kam_prepare_entry(c, e, edit);
+        if (!notice && e->kind == KAM_ENTRY_ISO)
+            notice = kam_iso_menu(c, e);
         if (!notice) {
             kam_log("KAM: selected ");
             kam_log(e->label);
@@ -1094,7 +1191,7 @@ static kam_status_t kam_run(kam_ctx_t *c) {
         return KAM_EFI_NOT_FOUND;
     }
     kam_choose(c, config, &e);
-    return kam_boot_entry(c, &e);
+    return kam_start_entry(c, &e);
 }
 
 /* UEFI entry point: the linker script makes this symbol the entry. */

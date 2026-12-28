@@ -7,6 +7,7 @@
 #include "kam/fs.h"
 #include "kam/lvm.h"
 #include "kam/part.h"
+#include "kam/scan.h" /* KAM_INFO_BYTES */
 #include "kam/unlock.h"
 
 #define KAM_DRV_CHUNK 0x4000u /* sectors in one firmware call: 8MB */
@@ -28,7 +29,8 @@ typedef struct kam_volume {
     struct kam_volume *next;
     kam_boot_services_t *bs;
     kam_handle_t dev;
-    kam_u8 *devpath; /* of a logical volume, which has its own handle */
+    kam_u8 *devpath; /* of a logical volume or an ISO: its own handle */
+    kam_file_proto_t *file; /* the ISO */
     kam_drv_disk_t disk;
     kam_lv_t lv;
     kam_blk_t blk;
@@ -335,6 +337,7 @@ static int kam_open_raw(kam_boot_services_t *bs, kam_handle_t dev,
     v->bs = bs;
     v->dev = dev;
     v->devpath = 0;
+    v->file = 0;
     v->disk.dev = dev;
     v->disk.media = m->id;
     kam_blk_init(&v->blk, kam_drv_read, &v->disk, 0,
@@ -428,40 +431,52 @@ static void kam_add_pv(kam_volume_t *v) {
         kam_pvs.pv[n].ctx = kam_keep_disk(v, &kam_pv_disks[n]);
 }
 
-/* The path of a logical volume: the disk where it starts, then its own ID.
- * LoadImage finds the volume by it, and the scan sees which disk it is on. */
-static int kam_lv_path(kam_volume_t *v) {
-    static const kam_u8 node[20] = {
-        4,    3,    KAM_LV_NODE, 0, /* media, vendor-defined */
-        0x4B, 0x41, 0x4D, 0x4C, 0x56, 0x4D, 0x4E, 0x4F,
-        0x9C, 0x41, 0x7E, 0x02, 0x5D, 0x3B, 0xA6, 0x18};
+/* The path of a volume with its own handle: the device it lies on, then one
+ * node of n bytes. LoadImage finds the volume by it, and the scan sees which
+ * disk it is on. */
+static int kam_make_path(kam_volume_t *v, kam_handle_t below,
+                         const kam_u8 *node, kam_usize n) {
     static const kam_u8 end[4] = {0x7F, 0xFF, 4, 0};
-    const kam_drv_disk_t *d = &kam_pv_disks[v->lv.seg[0].pv[0]];
-    void *base = 0;
-    kam_usize n, i;
-    if (KAM_EFI_ERROR(v->bs->handle_proto(d->dev, &KAM_GUID_DEVPATH, &base)) ||
+    const kam_u8 *base = 0;
+    kam_usize len, i;
+    if (KAM_EFI_ERROR(v->bs->handle_proto(below, &KAM_GUID_DEVPATH,
+                                          (void **)&base)) ||
         !base)
         return 0;
-    n = kam_devpath_len((const kam_u8 *)base);
-    if (n == 0 || KAM_EFI_ERROR(v->bs->alloc_pool(
-                      KAM_EFI_LOADER_DATA, n + KAM_LV_NODE + sizeof(end),
-                      (void **)&v->devpath)))
+    len = kam_devpath_len(base);
+    if (len == 0 ||
+        KAM_EFI_ERROR(v->bs->alloc_pool(KAM_EFI_LOADER_DATA,
+                                        len + n + sizeof(end),
+                                        (void **)&v->devpath)))
         return 0;
+    for (i = 0; i < len; i++)
+        v->devpath[i] = base[i];
     for (i = 0; i < n; i++)
-        v->devpath[i] = ((const kam_u8 *)base)[i];
-    for (i = 0; i < sizeof(node); i++)
-        v->devpath[n + i] = node[i];
-    for (i = 0; i < KAM_LVM_ID; i++)
-        v->devpath[n + sizeof(node) + i] = (kam_u8)v->lv.id[i];
+        v->devpath[len + i] = node[i];
     for (i = 0; i < sizeof(end); i++)
-        v->devpath[n + KAM_LV_NODE + i] = end[i];
+        v->devpath[len + n + i] = end[i];
     return 1;
 }
 
-static int kam_publish_lv(kam_volume_t *v) {
+/* A media node of the kind "vendor-defined", with the ID of the volume. */
+static int kam_lv_path(kam_volume_t *v) {
+    static const kam_u8 head[20] = {
+        4,    3,    KAM_LV_NODE, 0,
+        0x4B, 0x41, 0x4D, 0x4C, 0x56, 0x4D, 0x4E, 0x4F,
+        0x9C, 0x41, 0x7E, 0x02, 0x5D, 0x3B, 0xA6, 0x18};
+    kam_u8 node[KAM_LV_NODE];
+    kam_usize i;
+    for (i = 0; i < sizeof(head); i++)
+        node[i] = head[i];
+    for (i = 0; i < KAM_LVM_ID; i++)
+        node[sizeof(head) + i] = (kam_u8)v->lv.id[i];
+    return kam_make_path(v, kam_pv_disks[v->lv.seg[0].pv[0]].dev, node,
+                         sizeof(node));
+}
+
+/* v has its path. 1 = it belongs to the firmware's list now. */
+static int kam_publish_own(kam_volume_t *v) {
     v->dev = 0;
-    if (!kam_lv_path(v))
-        return 0;
     if (!KAM_EFI_ERROR(v->bs->install_proto(&v->dev, &KAM_GUID_DEVPATH, 0,
                                             v->devpath))) {
         if (kam_publish(v))
@@ -485,8 +500,10 @@ static void kam_add_lvs(kam_boot_services_t *bs, kam_u32 pv) {
         if (s != KAM_LV_OK)
             continue;
         v->bs = bs;
+        v->file = 0;
         kam_lv_blk(&v->blk, &v->lv);
-        if (kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK && kam_publish_lv(v))
+        if (kam_fs_mount(&v->fs, &v->blk) == KAM_FS_OK && kam_lv_path(v) &&
+            kam_publish_own(v))
             v = 0;
     }
     bs->free_pool(v);
@@ -546,18 +563,24 @@ void kam_fsdrv_install(kam_boot_services_t *bs) {
         kam_add_lvs(bs, (kam_u32)i);
 }
 
+static void kam_drop_first(kam_boot_services_t *bs) {
+    kam_volume_t *v = kam_volumes;
+    kam_volumes = v->next;
+    if (KAM_EFI_ERROR(
+            bs->uninstall_proto(v->dev, &KAM_GUID_SIMPLE_FS, &v->proto)))
+        return;
+    if (v->devpath && !KAM_EFI_ERROR(bs->uninstall_proto(
+                          v->dev, &KAM_GUID_DEVPATH, v->devpath)))
+        bs->free_pool(v->devpath);
+    if (v->file)
+        v->file->close(v->file);
+    bs->free_pool(v);
+}
+
+/* The newest one first: an ISO goes before the volume it lies on. */
 void kam_fsdrv_remove(kam_boot_services_t *bs) {
-    while (kam_volumes) {
-        kam_volume_t *v = kam_volumes;
-        kam_volumes = v->next;
-        if (KAM_EFI_ERROR(bs->uninstall_proto(v->dev, &KAM_GUID_SIMPLE_FS,
-                                              &v->proto)))
-            continue;
-        if (v->devpath && !KAM_EFI_ERROR(bs->uninstall_proto(
-                           v->dev, &KAM_GUID_DEVPATH, v->devpath)))
-            bs->free_pool(v->devpath);
-        bs->free_pool(v);
-    }
+    while (kam_volumes)
+        kam_drop_first(bs);
 }
 
 /* ---------------- encrypted disks ---------------- */
@@ -661,4 +684,82 @@ kam_handle_t kam_fsdrv_find(kam_boot_services_t *bs, const char *want) {
     }
     bs->free_pool(devs);
     return hit;
+}
+
+/* ---------------- ISO files ---------------- */
+
+/* The sectors of an ISO that is a file. */
+static int kam_iso_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
+    kam_file_proto_t *f = (kam_file_proto_t *)ctx;
+    if (KAM_EFI_ERROR(f->setpos(f, lba * KAM_SECTOR)))
+        return 1;
+    while (count > 0) {
+        kam_u32 now = count > KAM_DRV_CHUNK ? KAM_DRV_CHUNK : count;
+        kam_usize n = (kam_usize)now * KAM_SECTOR;
+        if (KAM_EFI_ERROR(f->read(f, &n, buf)) ||
+            n != (kam_usize)now * KAM_SECTOR)
+            return 1;
+        buf += n;
+        count -= now;
+    }
+    return 0;
+}
+
+static kam_u64 kam_file_bytes(kam_file_proto_t *f) {
+    static kam_u64 buf[KAM_INFO_BYTES / 8];
+    kam_file_info_t *info = (kam_file_info_t *)buf;
+    kam_usize size = sizeof(buf);
+    return KAM_EFI_ERROR(f->getinfo(f, &KAM_GUID_FILE_INFO, &size, info))
+               ? 0
+               : info->filesize;
+}
+
+static int kam_iso_publish(kam_volume_t *v, kam_handle_t host) {
+    static const kam_u8 node[20] = {
+        4,    3,    20,   0, /* media, vendor-defined */
+        0x4B, 0x41, 0x4D, 0x49, 0x53, 0x4F, 0x4E, 0x4F,
+        0x8E, 0x15, 0x2B, 0x63, 0x90, 0xD4, 0x7C, 0x51};
+    kam_blk_init(&v->blk, kam_iso_read, v->file, 0,
+                 kam_file_bytes(v->file) / KAM_SECTOR);
+    return kam_iso9660_mount(&v->fs, &v->blk) == KAM_FS_OK &&
+           kam_make_path(v, host, node, sizeof(node)) && kam_publish_own(v);
+}
+
+kam_fs_t *kam_fsdrv_iso(kam_boot_services_t *bs, kam_handle_t host,
+                        kam_file_proto_t *f, kam_handle_t *dev) {
+    kam_volume_t *v = 0;
+    if (!KAM_EFI_ERROR(bs->alloc_pool(KAM_EFI_LOADER_DATA, sizeof(*v),
+                                      (void **)&v))) {
+        v->bs = bs;
+        v->file = f;
+        if (kam_iso_publish(v, host)) {
+            *dev = v->dev;
+            return &v->fs;
+        }
+        bs->free_pool(v);
+    }
+    f->close(f);
+    return 0;
+}
+
+void kam_fsdrv_iso_close(kam_boot_services_t *bs) {
+    if (kam_volumes && kam_volumes->file)
+        kam_drop_first(bs);
+}
+
+const char *kam_fsdrv_place(kam_boot_services_t *bs, kam_handle_t dev,
+                            const kam_char16 *path, kam_iso_host_t *h) {
+    kam_volume_t *v = kam_volumes;
+    const char *why;
+    while (v && v->dev != dev)
+        v = v->next;
+    if (v)
+        return kam_iso_place(&v->fs, path, h);
+    /* The firmware reads it, but does not tell the UUID. */
+    if (KAM_EFI_ERROR(bs->alloc_pool(KAM_EFI_LOADER_DATA, sizeof(*v),
+                                     (void **)&v)))
+        return "KAM: out of memory";
+    why = kam_iso_place(kam_mount_dev(bs, dev, v) ? &v->fs : 0, path, h);
+    bs->free_pool(v);
+    return why;
 }

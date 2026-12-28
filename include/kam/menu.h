@@ -23,6 +23,7 @@
 
 #define KAM_MENU_FOREVER ~(kam_usize)0 /* no countdown */
 #define KAM_MENU_STAY ~(kam_usize)0    /* nothing chosen yet */
+#define KAM_MENU_BACK (KAM_MENU_STAY - 1) /* to the menu around this one */
 #define KAM_LINE_MAX 200u              /* wider screens stay empty there */
 
 typedef struct kam_screen {
@@ -75,7 +76,8 @@ static inline int kam_path_eq(const kam_char16 *a, const kam_char16 *b) {
 /* Open the main menu with room for height items. */
 void kam_menu_init(kam_menu_t *m, const kam_list_t *list, kam_usize height);
 
-/* Handle one key. Returns the entry to start, or KAM_MENU_STAY. */
+/* Handle one key. Returns the entry to start, KAM_MENU_STAY or, from the
+ * main menu of an inner list, KAM_MENU_BACK. */
 kam_usize kam_menu_input(kam_menu_t *m, kam_u32 key);
 
 /* The entry that starts without a key: item def of the main menu, or the

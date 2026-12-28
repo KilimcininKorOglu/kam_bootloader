@@ -6,6 +6,8 @@
  * the loader open its files like those on the ESP. Read-only. */
 
 #include "efi.h"
+#include "fs.h"
+#include "isolive.h"
 #include "luks.h"
 
 void kam_fsdrv_install(kam_boot_services_t *bs);
@@ -33,6 +35,18 @@ int kam_fsdrv_owns(kam_boot_services_t *bs, kam_handle_t dev);
 
 /* 1 = dev is on an encrypted disk that KAM.INI names. */
 int kam_fsdrv_home(kam_handle_t dev);
+
+/* Where Linux finds the file path on dev. Returns 0 or the reason why it
+ * would not. */
+const char *kam_fsdrv_place(kam_boot_services_t *bs, kam_handle_t dev,
+                            const kam_char16 *path, kam_iso_host_t *h);
+
+/* Show the ISO in the open file f, which lies on the volume host, as a
+ * volume of its own. *dev is its handle. The driver closes f. 0 = it is no
+ * ISO9660 image. One ISO at a time. */
+kam_fs_t *kam_fsdrv_iso(kam_boot_services_t *bs, kam_handle_t host,
+                        kam_file_proto_t *f, kam_handle_t *dev);
+void kam_fsdrv_iso_close(kam_boot_services_t *bs);
 
 /* The volume with this UUID or label, on any disk. 0 = none. */
 kam_handle_t kam_fsdrv_find(kam_boot_services_t *bs, const char *want);

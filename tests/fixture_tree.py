@@ -118,6 +118,8 @@ def make_live(root: str) -> None:
     """The ISO of a Linux live system."""
     write(root, 'live/vmlinuz', fill('vmlinuz'))
     write(root, 'live/initrd.img', b'KAM-INITRD-DATA')
+    write(root, 'live/bios.img', b'no loader'.ljust(2048))
+    write(root, 'live/efi.img', b'see fill_image.py'.ljust(2048))
     write(root, 'boot/grub/loopback.cfg', fill('loopback.cfg'))
 
 

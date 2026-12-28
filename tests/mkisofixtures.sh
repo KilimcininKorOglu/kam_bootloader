@@ -16,6 +16,8 @@ done
 xorriso -as mkisofs -quiet -R -J -joliet-long -V 'my label' \
     -o "$work/iso-rock.img" "$work/full"
 xorriso -as mkisofs -quiet -R -J -V 'KAM_LIVE' \
+    -b live/bios.img -no-emul-boot -boot-load-size 4 \
+    -eltorito-alt-boot -e live/efi.img -no-emul-boot \
     -o "$work/iso-live.img" "$work/live"
 # genisoimage never ends on a link of 800 bytes.
 rm "$work/small/long"

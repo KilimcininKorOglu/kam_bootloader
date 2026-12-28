@@ -106,7 +106,10 @@ $(BUILD)/testcfg-sb.ini:
 	  '[linux]' 'label Unsigned Linux on ext4' 'volume $(EXT_UUID)' \
 	  'path /boot/unsigned' 'initrd /initrd.img' \
 	  'cmdline kam-test console=ttyS0' \
-	  '[chain]' 'label Kernel in one file' 'path \KAM\ONEFILE.EFI' > $@
+	  '[chain]' 'label Kernel in one file' 'path \KAM\ONEFILE.EFI' \
+	  '[iso]' 'label Live system, signed' 'path \KAM\SIGNED.ISO' \
+	  '[iso]' 'label Live system, unsigned' 'path \KAM\UNSIGNED.ISO' \
+	  '[iso]' 'label Live system of others' 'path \KAM\FOREIGN.ISO' > $@
 
 SB_ARCH_x64 := X64
 SB_ARCH_aa64 := AA64
@@ -116,13 +119,24 @@ $(BUILD)/esp_sb_aa64.img: $(BUILD)/sb_BOOTAA64.EFI.signed \
   $(BUILD)/sb_HELLOAA64.EFI.signed $(BUILD)/kernel-aa64.elf
 $(BUILD)/esp_sb_%.img: $(SHIM)/shim%.efi.signed $(BUILD)/$(SB_CER) \
   $(BUILD)/sb_vmlinuz-%.bin.signed $(BUILD)/test_initrd.img \
-  $(BUILD)/testcfg-sb.ini $(BUILD)/ext_sb_%.img $(BUILD)/sb_uki_%.efi.signed
+  $(BUILD)/testcfg-sb.ini $(BUILD)/ext_sb_%.img $(BUILD)/sb_uki_%.efi.signed \
+  $(BUILD)/loopback.cfg $(BUILD)/vmlinuz-%.bin
+	$(call live_iso,$(BUILD)/sb_live_$*.iso,$(BUILD)/sb_vmlinuz-$*.bin.signed)
+	$(call live_iso,$(BUILD)/sb_unsigned_$*.iso,$(BUILD)/vmlinuz-$*.bin)
+	python3 tools/mkesp.py --out $(BUILD)/sb_isoesp_$*.img --force \
+	  --sectors 16384 --superfloppy \
+	  --$* $(BUILD)/sb_HELLO$(SB_ARCH_$*).EFI.signed
+	$(call live_iso,$(BUILD)/sb_foreign_$*.iso,$(BUILD)/vmlinuz-$*.bin,\
+	  EFI=$(BUILD)/sb_isoesp_$*.img)
 	python3 tools/mkesp.py --out $@ --force $(call sb_files,$*,$(SB_ARCH_$*)) \
 	  --extra $(BUILD)/sb_uki_$*.efi.signed:KAM/ONEFILE.EFI \
 	  --extra $(BUILD)/HELLO$(SB_ARCH_$*).EFI:KAM/UNSIGNED.EFI \
 	  --extra $(BUILD)/sb_vmlinuz-$*.bin.signed:KAM/VMLINUZ \
 	  --extra $(BUILD)/test_initrd.img:KAM/INITRD.IMG \
 	  --extra $(BUILD)/kernel-$*.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/sb_live_$*.iso:KAM/SIGNED.ISO \
+	  --extra $(BUILD)/sb_unsigned_$*.iso:KAM/UNSIGNED.ISO \
+	  --extra $(BUILD)/sb_foreign_$*.iso:KAM/FOREIGN.ISO \
 	  --extra $(BUILD)/testcfg-sb.ini:KAM/KAM.INI
 	python3 tools/addpart.py $@ $(BUILD)/ext_sb_$*.img
 
@@ -163,6 +177,16 @@ test-secboot-x64 test-secboot-aa64: test-secboot-%: $(BUILD)/esp_sb_%.img
 	$(call sb_boot,$*,ext,5,KAM-LINUX-OK)
 	$(call sb_boot,$*,extunsigned,6,not signed with a trusted key)
 	! grep -a -q "KAM-LINUX" $(BUILD)/test_sb_$*_extunsigned.log
+	python3 tools/expect_boot.py $(BUILD)/test_sb_$*_iso.log 120 \
+	  'Booting 1 in' '8' 'KAM live system' '2' 'KAM-LINUX-OK' -- $(SB_QEMU_$*)
+	python3 tools/expect_boot.py $(BUILD)/test_sb_$*_isounsigned.log 120 \
+	  'Booting 1 in' '9' 'KAM live system' '2' \
+	  'not signed with a trusted key' -- $(SB_QEMU_$*)
+	! grep -a -q "KAM-LINUX" $(BUILD)/test_sb_$*_isounsigned.log
+	python3 tools/expect_boot.py $(BUILD)/test_sb_$*_isoforeign.log 120 \
+	  'Booting 1 in' '\d\d\d\d\d\d\d\d\d\r' 'KAM live system' '2' \
+	  'MB into RAM' '' 'KAM-HELLO' -- $(SB_QEMU_$*)
+	! grep -a -q "KAM-LINUX" $(BUILD)/test_sb_$*_isoforeign.log
 	python3 tools/expect_boot.py $(BUILD)/test_sb_$*_uki.log 120 \
 	  'Booting 1 in' '\d\d\d\d\d\de' 'command line cannot be changed' '7' \
 	  'KAM-UKI-OK' -- $(SB_QEMU_$*)

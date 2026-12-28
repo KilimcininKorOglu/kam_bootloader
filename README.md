@@ -17,11 +17,12 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   `LoadOptions`, initrd through `LoadFile2` (Linux 5.7 or newer).
 - 64-bit Linux kernels on BIOS, with initrd and command line, through the
   64-bit boot protocol of Linux.
-- ISO files (UEFI only): KAM checks the image, copies it into RAM, shows
-  it to the firmware as a CD drive and starts its default loader. This
-  needs free RAM of the size of the ISO, and firmware with RAM disk
-  support (UEFI 2.6). Some installers do not find their files on such a
-  drive.
+- Linux live systems from an ISO file, on UEFI and BIOS, without a copy of
+  the ISO in RAM. The boot options of the ISO are a menu of their own.
+- Other ISO files (UEFI only): KAM copies the image into RAM, shows it to
+  the firmware as a CD drive and starts its default loader. This needs free
+  RAM of the size of the ISO, and firmware with RAM disk support (UEFI 2.6).
+  Some installers do not find their files on such a drive.
 - Windows layout detection, GOP header art.
 - Static `KAM/KAM.INI` config (labels, timeout, default, salted SHA-256
   boot password, per-entry initrd/cmdline) merged with a dynamic
@@ -125,6 +126,7 @@ make run-aa64
 | `test-iso-x64`, `test-iso-aa64`                                                          | ISO9660 + El Torito probe                                                                                                                                                                                                        |
 | `test-isoboot-x64`                                                                       | The loader inside an ISO starts from the RAM disk                                                                                                                                                                                |
 | `test-isobig-x64`                                                                        | An ISO larger than the free RAM gets a message                                                                                                                                                                                   |
+| `test-live-x64`, `test-live-aa64`, `test-livefat-x64`, `test-livefat-aa64`, `test-bios-live` | A Linux live system on an ISO file: its menu, default entry, editor and password, the ISO on ext4 and on FAT                                                                                                                     |
 | `test-config-x64`, `test-config-aa64`                                                    | `KAM.INI` labels, timeout, default entry                                                                                                                                                                                         |
 | `test-win-x64`                                                                           | Windows layout detection                                                                                                                                                                                                         |
 | `test-linux-x64`, `test-linux-aa64`                                                      | Linux entry: command line and initrd reach the kernel                                                                                                                                                                            |
@@ -181,6 +183,8 @@ Three more targets boot a kernel that you supply. They are not part of
 make test-linux-real-bios KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+make test-live-real-x64 ISO=debian-live-13.8.0-amd64-standard.iso
+make test-live-real-bios ISO=debian-live-13.8.0-amd64-standard.iso
 ```
 
 ## Install on a Linux system
@@ -351,6 +355,39 @@ path \KAM\VMLINUZ.OLD
   there. It does not look into the snapshots below them.
 - On UEFI, KAM also lists the `KERNEL.ELF`, `.EFI` and `.ISO` files in the
   root and in `/boot` of Linux partitions.
+
+### Linux live systems on an ISO file
+
+Put the ISO on a partition that KAM can read. A FAT volume takes no file
+above 4 GB, ext4 does. On UEFI, KAM finds ISO files in the usual places by
+itself. On BIOS, or for another place, `KAM.INI` names the file:
+
+```ini
+[iso]
+label Ubuntu 26.04
+volume 1234-ABCD
+path /iso/ubuntu-26.04.1-desktop-amd64.iso
+```
+
+- The ISO is one line in the menu. When you choose it, a second menu shows
+  its own entries, such as "Try or Install" and "Safe graphics". Esc goes
+  back. The countdown of the main menu counts there too, and then starts the
+  entry that the ISO has as its default. The key `e` changes the options.
+- KAM takes these entries from the file `boot/grub/loopback.cfg` on the ISO.
+  Ubuntu 26.04, Debian 13 live, Fedora Workstation 44 and Arch Linux are
+  tested. An ISO without that file is copied into RAM on UEFI and does not
+  start on BIOS.
+- KAM reads the kernel and the initrd from the ISO. The live system then
+  looks for the ISO file by itself. So the path of the ISO must have no spaces
+  or quotes, and the disk must not be encrypted. On a logical volume, Ubuntu
+  and Fedora find the ISO, Debian and Arch do not. On btrfs the file must be
+  in the default subvolume.
+- With Secure Boot, the shim of your computer may not know the maker of the
+  kernel on the ISO. On UEFI, KAM then copies the ISO into RAM and starts its
+  own loader.
+- KAM leaves out an entry whose options do not say where the ISO is, because
+  its system would not find its files. The entries "Start installer" of the
+  Debian live ISO are such entries.
 
 ### Encrypted disks
 
