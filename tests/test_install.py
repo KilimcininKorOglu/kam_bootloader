@@ -5,12 +5,13 @@ system with it, take it away again and start it with its own boot loader.
 IMAGE is a raw cloud image for amd64 (debian-13-genericcloud or
 ubuntu-26.04-server-cloudimg), it is never changed. PACKAGES is a directory
 with the .deb files that the image lacks. Debian: efibootmgr, libefiboot1t64,
-libefivar1t64, sbsigntool, and lvm2 with what it depends on. Ubuntu: none.
+libefivar1t64, sbsigntool, and lvm2 and btrfs-progs with what they depend on.
+Ubuntu: none.
 Usage: test_install.py --image IMAGE --packages DIR --build build
            --kam KAM.deb --firmware CODE.fd --vars VARS.fd
            --e2fsprogs DIR [CASE...]
-Cases: mbr (needs /boot on the root partition) bios xfs lvm uefi refuse secboot
-(needs build/shim). They run side by side.
+Cases: mbr (needs /boot on the root partition) bios xfs lvm btrfs uefi refuse
+secboot (needs build/shim). They run side by side.
 """
 import argparse
 import lzma
@@ -83,7 +84,7 @@ HOOKS = r'''
 cp "/boot/vmlinuz-$(uname -r)" /boot/vmlinuz-6.99.0-test
 echo x > /boot/initrd.img-6.99.0-test
 /etc/initramfs/post-update.d/zz-kam 6.99.0-test
-grep -Eqx 'initrd (/boot)?/initrd.img-6.99.0-test' \
+grep -Eqx 'initrd (/boot|/@boot)?/initrd.img-6.99.0-test' \
     /boot/loader/entries/kam-6.99.0-test.conf
 rm /boot/vmlinuz-6.99.0-test /boot/initrd.img-6.99.0-test
 /etc/kernel/postrm.d/zz-kam 6.99.0-test
@@ -183,14 +184,43 @@ mv /root/mbr.before /var/lib/kam/
 # /boot moves to a volume of the second disk.
 MOVE_BOOT = r'''
 udevadm settle
-mount $BOOT /mnt
+mount -o ${OPT:=defaults} $BOOT /mnt
 cp -a /boot/vmlinuz-* /boot/initrd.img-* /boot/config-* /boot/grub /mnt/
 umount /mnt
-echo "UUID=$(blkid -s UUID -o value $BOOT) /boot auto defaults 0 2" \
+echo "UUID=$(blkid -s UUID -o value $BOOT) /boot auto $OPT 0 2" \
     >> /etc/fstab
 '''
 ON_XFS = r'''
 [ "$(findmnt -n -o FSTYPE /boot)" = xfs ]
+kam-install install > /root/out
+cat /root/out
+grep 'KAM cannot remember the last entry' /root/out
+kam-install status | grep 'KAM starts from /dev/vdc'
+[ -s /boot/KAM/KAM.INI ]
+[ ! -e /boot/KAM/STATE ]
+'''
+# /boot is in the subvolume @boot. A snapshot in there is a place where KAM does
+# not look, until it is the default subvolume.
+ON_BTRFS = r'''
+[ "$(findmnt -n -o SOURCE /boot)" = '/dev/vdc1[/@boot]' ]
+btrfs subvolume snapshot /boot /boot/deep
+umount -R /boot
+mount -o subvol=@boot/deep /dev/vdc1 /boot
+fails kam-install install > /root/out 2>&1
+cat /root/out
+grep 'in those at the top only' /root/out
+[ ! -e /boot/KAM ]
+[ ! -e /boot/loader ]
+[ ! -e /var/lib/kam ]
+btrfs subvolume set-default /boot
+kam-install install
+grep -x "linux /@boot/deep/vmlinuz-$(uname -r)" /boot/loader/entries/kam-*.conf
+kam-install uninstall
+umount /boot
+mount /boot
+mount /boot/efi
+btrfs subvolume set-default 5 /boot
+btrfs subvolume delete /boot/deep
 kam-install install > /root/out
 cat /root/out
 grep 'KAM cannot remember the last entry' /root/out
@@ -573,6 +603,11 @@ def case_xfs(m: Machine) -> None:
     second_disk(m, 'xfs-empty.img.xz', 'BOOT=/dev/vdc1\n', ON_XFS, '')
 
 
+def case_btrfs(m: Machine) -> None:
+    second_disk(m, 'btrfs-empty.img.xz', 'BOOT=/dev/vdc1\nOPT=subvol=@boot\n',
+                ON_BTRFS, '')
+
+
 def case_lvm(m: Machine) -> None:
     second_disk(m, 'lvm-empty.img.xz',
                 'vgchange -ay vgempty\nBOOT=/dev/vgempty/system\n', ON_LVM,
@@ -581,7 +616,8 @@ def case_lvm(m: Machine) -> None:
 
 CASES: Dict[str, Callable[[Machine], None]] = {
     'mbr': case_mbr, 'bios': case_bios, 'xfs': case_xfs, 'lvm': case_lvm,
-    'uefi': case_uefi, 'refuse': case_refuse, 'secboot': case_secboot}
+    'btrfs': case_btrfs, 'uefi': case_uefi, 'refuse': case_refuse,
+    'secboot': case_secboot}
 
 
 def parse_args() -> argparse.Namespace:

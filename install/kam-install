@@ -143,20 +143,61 @@ check_parts() { # NAME
     done
 }
 
-# Sets BOOT_SRC, BOOT_UUID and PREFIX, which is /boot as the boot loader
-# sees it. Dies when KAM cannot read the kernels.
+# KAM looks for a system in the default subvolume, at the top of the volume
+# and in the subvolumes there. A subvolume is a directory with inode 256.
+check_subvolume() { # its path from the top, and where it is mounted
+    case $1 in
+    '') return 0 ;;
+    /*/*) ;;
+    *) [ "$(stat -c %i "$2")" != 256 ] || return 0 ;;
+    esac
+    need btrfs
+    [ "$1" != "/$(btrfs subvolume get-default "$2" | sed -n 's/.* path //p')" ] ||
+        return 0
+    die "/boot is in $1 of a btrfs volume. KAM looks in the default subvolume and in those at the top only"
+}
+
+# What KAM cannot read. The kernel lists the features and the block groups.
+check_btrfs() {
+    c_sys=/sys/fs/btrfs/$BOOT_UUID
+    for c_bad in "$c_sys"/allocation/*/raid5 "$c_sys"/allocation/*/raid6 \
+        "$c_sys/features/zoned" "$c_sys/features/extent_tree_v2" \
+        "$c_sys/features/raid_stripe_tree" "$c_sys/features/remap_tree"; do
+        [ ! -e "$c_bad" ] ||
+            die "the btrfs volume of /boot uses $(basename "$c_bad"), which KAM cannot read"
+    done
+    PARTS=$(ls "$c_sys/devices")
+    [ "$(echo "$PARTS" | wc -l)" -gt 1 ] || return 0
+    for c_part in $PARTS; do
+        ! is_lvm "$c_part" ||
+            die "/boot is on several logical volumes. KAM reads btrfs on several disks from plain partitions only"
+    done
+}
+
+# Sets BOOT_SRC, BOOT_UUID, PARTS and PREFIX, which is /boot as the boot
+# loader sees it. Dies when KAM cannot read the kernels.
 find_boot() {
     BOOT_SRC=$(mounted SOURCE /boot)
+    BOOT_SRC=${BOOT_SRC%%\[*} # the subvolume follows in brackets
     BOOT_UUID=$(mounted UUID /boot)
     b_type=$(mounted FSTYPE /boot)
     case $b_type in
-    ext2 | ext3 | ext4 | xfs | vfat) ;;
+    ext2 | ext3 | ext4 | xfs | btrfs | vfat) ;;
     *) die "/boot is on $b_type, which KAM cannot read" ;;
     esac
     [ "$(mounted TARGET /boot)" = /boot ] && PREFIX= || PREFIX=/boot
     [ -n "$BOOT_UUID" ] || die "the file system of /boot has no UUID"
-    PART=$(basename "$(readlink -f "$BOOT_SRC")")
-    check_parts "$PART"
+    PARTS=$(basename "$(readlink -f "$BOOT_SRC")")
+    if [ "$b_type" = btrfs ]; then
+        b_top=$(mounted FSROOT /boot)
+        b_top=${b_top%/}
+        check_subvolume "$b_top" "$(mounted TARGET /boot)"
+        check_btrfs
+        PREFIX=$b_top$PREFIX
+    fi
+    for b_part in $PARTS; do
+        check_parts "$b_part"
+    done
 }
 
 disk_of() { # PARTITION, both as names in /sys/class/block
@@ -298,13 +339,18 @@ recovery_words() {
 }
 
 # KAM writes the entry that was started last over these bytes. It never makes
-# the file or changes its size, and it never writes to XFS: the journal there
-# may hold a newer copy of any block.
+# the file or changes its size. It never writes to XFS, where the journal may
+# hold a newer copy of any block, or to btrfs, which has checksums.
 write_memory() { # DIRECTORY
-    [ "$1" != /boot/KAM ] || [ "$(mounted FSTYPE /boot)" != xfs ] || {
-        say "KAM cannot remember the last entry, because /boot is on xfs"
-        return 0
-    }
+    if [ "$1" = /boot/KAM ]; then
+        m_type=$(mounted FSTYPE /boot)
+        case $m_type in
+        xfs | btrfs)
+            say "KAM cannot remember the last entry, because /boot is on $m_type"
+            return 0
+            ;;
+        esac
+    fi
     [ ! -f "$1/STATE" ] || [ "$(wc -c <"$1/STATE")" -ne 512 ] || return 0
     {
         printf KAMSTATE
@@ -420,7 +466,7 @@ save_mbr() { # DISK
 # Everything that can stop an installation is looked at before the first write.
 plan_bios() {
     [ "$(arch)" = x64 ] || die "BIOS needs an x86 processor"
-    b_disk=$(disks_of "$PART")
+    b_disk=$(for b_part in $PARTS; do disks_of "$b_part"; done | sort -u)
     [ "$(echo "$b_disk" | wc -l)" -eq 1 ] ||
         die "/boot is on more than one disk. The BIOS reads the first one only"
     [ "$(cat "/sys/block/$b_disk/queue/logical_block_size")" = 512 ] ||

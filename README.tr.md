@@ -30,9 +30,12 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
   satırı) ile dinamik çok birimli taramanın birleşimi (kendi ESP'si,
   diğer diskler, veri bölümleri; birime ve yola göre tekilleştirme).
-- FAT'ın yanında ext2, ext3, ext4 ve XFS bölümlerindeki ve düz (linear)
-  veya şeritli (striped) LVM mantıksal bölümlerindeki dosyalar, sembolik
-  bağlantılar dahil, UEFI ve BIOS'ta okunur.
+- FAT'ın yanında ext2, ext3, ext4, XFS ve btrfs bölümlerindeki ve düz
+  (linear) veya şeritli (striped) LVM mantıksal bölümlerindeki dosyalar,
+  sembolik bağlantılar dahil, UEFI ve BIOS'ta okunur.
+- btrfs'te alt birimler (subvolume), zlib, lzo veya zstd ile sıkıştırılmış
+  dosyalar ve birden çok diske yayılan birimler (single, DUP, RAID 0, 1, 1C3,
+  1C4 ve 10) desteklenir.
 - Yeni çekirdekler `KAM.INI` değişmeden menüye gelir: Linux sistemlerinin
   yazdığı açılış girdileri (Boot Loader Specification) ve UEFI'de tek
   dosyalık çekirdekler (UKI) kendiliğinden listelenir, en yeni sürüm
@@ -157,9 +160,11 @@ piksellerini doğrular.
 | `test-bios-cfgvol`                                                                       | BIOS, `KAM.INI` dosyasını yalnızca adı verilen birimden alır                                                                                                                                                        |
 | `test-noacpi-aa64`                                                                       | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                                                                                              |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                                                                                       |
-| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS ve LVM imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                             |
+| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS, btrfs ve LVM imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                      |
 | `test-ext-x64`, `test-ext-aa64`                                                          | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                                                                                              |
-| `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | XFS bölümünden ve LVM mantıksal bölümünden Linux açılışı; BIOS'ta parolalı `KAM.INI` de oradan okunur                                                                                                               |
+| `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | XFS bölümünden, btrfs alt biriminden ve LVM mantıksal bölümünden Linux açılışı; BIOS'ta parolalı `KAM.INI` de oradan okunur                                                                                         |
+| `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                | Btrfs alt birimindeki açılış girdisi `KAM.INI` olmadan bulunur                                                                                                                                                      |
+| `test-twodisks-x64`, `test-twodisks-aa64`, `test-bios-twodisks`                          | İki diske şeritlenmiş btrfs biriminden Linux açılışı (BIOS'ta iki bölüm)                                                                                                                                            |
 | `test-bios-ext`, `test-bios-extpwd`                                                      | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                                                                                           |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                         | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                                                                                          |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                      | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                                                                                   |
@@ -207,10 +212,13 @@ sudo kam-install install
   `/etc/kernel/cmdline` dosyasından alınır. `kam-install install` bu dosyayı
   çalışan sistemin seçenekleriyle doldurur. Dosyayı değiştirdikten sonra
   `sudo kam-install entries` çalıştırın.
-- `/boot`; ext2, ext3, ext4, XFS veya FAT olmalıdır. Bir disk bölümünde ya da
-  linear veya striped bir LVM mantıksal bölümünde durabilir. BIOS'ta mantıksal
-  bölümün tamamı tek diskte olmalıdır. Şifreleme, btrfs ve thin, RAID veya
-  cache türündeki LVM bölümleri reddedilir, bu durumda hiçbir şey değişmez.
+- `/boot`; ext2, ext3, ext4, XFS, btrfs veya FAT olmalıdır. Bir disk bölümünde
+  ya da linear veya striped bir LVM mantıksal bölümünde durabilir. BIOS'ta
+  birimin tamamı tek diskte olmalıdır. Şifreleme, RAID 5 veya 6 kullanan btrfs
+  ve thin, RAID veya cache türündeki LVM bölümleri reddedilir, bu durumda
+  hiçbir şey değişmez.
+- btrfs'te `/boot`, varsayılan alt birimde veya birimin en üst düzeyindeki bir
+  alt birimde (örneğin `@`) olmalıdır.
 - UEFI: KAM kendi `EFI/KAM` dizinine kurulur ve ilk açılış kaydı olur. Diğer
   açılış kayıtları kalır, onları firmware'in açılış menüsünden
   başlatabilirsiniz.
@@ -299,8 +307,9 @@ path \KAM\VMLINUZ.OLD
   çekirdeği de başlatabilir.
 - KAM bu iki bilgiyi `KAM.INI` dosyasının yanındaki `STATE` dosyasında
   tutar. Bu dosyayı `kam-install` oluşturur. KAM dosyayı kendisi
-  oluşturmaz ve boyutunu değiştirmez. KAM, XFS'e yazmaz. Bu yüzden
-  `/boot` XFS üzerindeyse BIOS'lu bir bilgisayarda son girdi hatırlanmaz.
+  oluşturmaz ve boyutunu değiştirmez. KAM, XFS'e ve btrfs'e
+  yazmaz. Bu yüzden `/boot` bunlardan birindeyse BIOS'lu bir bilgisayarda son
+  girdi hatırlanmaz.
   UEFI'de dosya EFI bölümündedir. `kam-install` kullanmıyorsanız
   dosyayı Linux'ta, `KAM.INI` dosyasının dizininde oluşturun:
 
@@ -347,8 +356,13 @@ path \KAM\VMLINUZ.OLD
   ```
 
   Bu satır yoksa dosyalar `KAM.INI` dosyasının bulunduğu birimdedir.
-  ext2, ext3, ext4 ve XFS'te dosya adlarında büyük/küçük harf ayrımı vardır.
-- KAM, UEFI'de ext bölümlerinin kök dizinindeki ve `/boot` dizinindeki
+  ext2, ext3, ext4, XFS ve btrfs'te dosya adlarında büyük/küçük harf ayrımı
+  vardır.
+- btrfs'te yol, birimin en üst düzeyinden başlar ve alt birimin adını içerir:
+  `path /@/boot/vmlinuz`. KAM açılış girdilerini ve BIOS'ta `KAM.INI`
+  dosyasını varsayılan alt birimde, en üst düzeyde ve oradaki alt birimlerde
+  arar. Bunların altındaki snapshot'ların içine bakmaz.
+- KAM, UEFI'de Linux bölümlerinin kök dizinindeki ve `/boot` dizinindeki
   `KERNEL.ELF`, `.EFI` ve `.ISO` dosyalarını da listeler.
 
 ### Linux sistemlerinin girdileri
@@ -460,4 +474,8 @@ her push ve pull request'te `ubuntu-latest` üzerinde `make test-all`
 
 ## Lisans
 
-MIT, bkz. `LICENSE`.
+MIT, bkz. `LICENSE`. `third_party` dizininde zstd (BSD-3-Clause) ve zlib
+(zlib lisansı) kütüphanelerinin parçaları bulunur. Her birinin kendi `LICENSE`
+dosyası vardır. `make licenses`, bir sürümdeki tüm üçüncü taraf kodların lisans
+metinlerini `build/THIRD_PARTY_LICENSES.txt` dosyasına yazar. Paketler bu
+dosyayı içerir.
