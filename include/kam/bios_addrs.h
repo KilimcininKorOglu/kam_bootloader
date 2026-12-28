@@ -14,7 +14,9 @@
 #define KAM_STACK64       0x90000u /* 64-bit stack top (grows down) */
 #define KAM_KFILE_BASE    0x20000u /* MBR stages KERNEL.ELF file bytes here */
 #define KAM_KFILE_MAX     0x10000u /* 64KB kernel file budget */
-#define KAM_KLBA          17u      /* kernel file starts at this LBA */
+#define KAM_KERNEL_MIN    0x100000u   /* kernel segments start at 1MB or above */
+#define KAM_MAPPED_END    0x40000000u /* stage2.asm identity-maps 0..1GB */
+#define KAM_KLBA          17u     /* kernel file starts at this LBA */
 #define KAM_KSECT         128u     /* kernel file reservation in sectors */
 
 #endif
