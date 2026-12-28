@@ -78,7 +78,7 @@ static int kam_mount(kam_vol_t *v, kam_u64 start, kam_u64 sectors) {
  * and another volume must not take its place. */
 static int kam_has_config(void) {
     kam_node_t n;
-    return kam_fs_find(&kam_own.fs, 0, KAM_DIR_PATH, &n) != KAM_FS_MISSING;
+    return kam_fs_find(&kam_own.fs, KAM_DIR_PATH, &n) != KAM_FS_MISSING;
 }
 
 /* The first partition with a \KAM directory, else the first one that KAM
@@ -150,7 +150,7 @@ static kam_fs_t *kam_entry_volume(const kam_entry_t *e) {
  * a password, so the boot stops instead of going on without it. */
 static void kam_load_config(void) {
     kam_node_t f;
-    kam_fs_status_t s = kam_fs_find(&kam_own.fs, 0, KAM_INI_PATH, &f);
+    kam_fs_status_t s = kam_fs_find(&kam_own.fs, KAM_INI_PATH, &f);
     kam_config_parse(0, 0, &kam_cfg);
     if (s == KAM_FS_MISSING)
         return;
@@ -179,7 +179,7 @@ static void kam_add_default(void) {
         if (e->volume[0] == 0 && kam_path_eq(e->path, KAM_KERNEL_PATH))
             return;
     }
-    if (kam_fs_find(&kam_own.fs, 0, KAM_KERNEL_PATH, &f) != KAM_FS_OK)
+    if (kam_fs_find(&kam_own.fs, KAM_KERNEL_PATH, &f) != KAM_FS_OK)
         return;
     e = kam_list_add(&kam_cfg.list, KAM_ENTRY_ELF);
     if (!e)
@@ -329,7 +329,7 @@ static int kam_segments_ok(const kam_seg_t *segs, kam_usize n, kam_u64 file) {
 static const char *kam_load_file(kam_fs_t *fs, const kam_char16 *path,
                                  kam_u64 *at, kam_usize *size) {
     kam_node_t f;
-    kam_fs_status_t s = kam_fs_find(fs, 0, path, &f);
+    kam_fs_status_t s = kam_fs_find(fs, path, &f);
     if (s == KAM_FS_MISSING || (s == KAM_FS_OK && f.type != KAM_NODE_FILE))
         return "KAM: kernel file missing";
     if (s != KAM_FS_OK)

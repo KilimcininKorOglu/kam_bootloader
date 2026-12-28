@@ -22,6 +22,7 @@ typedef struct kam_volume {
     kam_blk_t blk;
     kam_fs_t fs;
     kam_dirent_t item; /* directory listing */
+    kam_char16 path[KAM_FS_PATH]; /* work space of kam_full_path */
 } kam_volume_t;
 
 typedef struct kam_file {
@@ -29,7 +30,7 @@ typedef struct kam_file {
     kam_volume_t *vol;
     kam_node_t node;
     kam_u64 pos; /* of a directory: what kam_fs_next wants */
-    kam_char16 name[KAM_FILE_NAME];
+    kam_char16 path[KAM_FS_PATH]; /* from the root, may hold ".." */
 } kam_file_t;
 
 static kam_volume_t *kam_volumes;
@@ -101,6 +102,16 @@ static kam_status_t kam_f_flush(kam_file_proto_t *self) {
     return KAM_EFI_WRITE_PROTECTED;
 }
 
+/* The last part of path. */
+static const kam_char16 *kam_base_name(const kam_char16 *path) {
+    const kam_char16 *base = path;
+    for (; *path; path++) {
+        if (*path == '\\' || *path == '/')
+            base = path + 1;
+    }
+    return base;
+}
+
 /* EFI_FILE_INFO with its name. Too small a buffer gets the size it needs. */
 static kam_status_t kam_fill_info(const kam_node_t *n, const kam_char16 *name,
                                   kam_usize *size, void *buf) {
@@ -127,6 +138,24 @@ static kam_status_t kam_fill_info(const kam_node_t *n, const kam_char16 *name,
     return KAM_EFI_SUCCESS;
 }
 
+/* v->path = name as seen from the directory dir. 0 = too long. */
+static int kam_full_path(kam_volume_t *v, const kam_char16 *dir,
+                         const kam_char16 *name) {
+    kam_usize n = 0, i;
+    if (name[0] != '\\' && name[0] != '/') {
+        for (; dir[n]; n++)
+            v->path[n] = dir[n];
+        v->path[n++] = '\\';
+    }
+    for (i = 0; name[i]; i++) {
+        if (n + 1 >= KAM_FS_PATH)
+            return 0;
+        v->path[n++] = name[i];
+    }
+    v->path[n] = 0;
+    return 1;
+}
+
 /* A link shows as what it leads to. 0 = nothing that can be opened. */
 static int kam_dir_item(kam_file_t *f, kam_char16 *name) {
     kam_volume_t *v = f->vol;
@@ -134,7 +163,8 @@ static int kam_dir_item(kam_file_t *f, kam_char16 *name) {
     if (!kam_utf16(name, KAM_FILE_NAME, v->item.name))
         return 0;
     if (n->type == KAM_NODE_LINK &&
-        kam_fs_find(&v->fs, &f->node, name, n) != KAM_FS_OK)
+        (!kam_full_path(v, f->path, name) ||
+         kam_fs_find(&v->fs, v->path, n) != KAM_FS_OK))
         return 0;
     return n->type == KAM_NODE_FILE || n->type == KAM_NODE_DIR;
 }
@@ -200,19 +230,7 @@ static kam_status_t kam_f_getinfo(kam_file_proto_t *self,
     const kam_file_t *f = (const kam_file_t *)self;
     if (!kam_guid_eq(type, &KAM_GUID_FILE_INFO))
         return KAM_EFI_UNSUPPORTED;
-    return kam_fill_info(&f->node, f->name, size, buf);
-}
-
-/* The last part of path. */
-static void kam_base_name(kam_char16 *dst, const kam_char16 *path) {
-    kam_usize i, n = 0;
-    for (i = 0; path[i]; i++) {
-        if (path[i] == '\\' || path[i] == '/')
-            n = 0;
-        else if (n + 1 < KAM_FILE_NAME)
-            dst[n++] = path[i];
-    }
-    dst[n] = 0;
+    return kam_fill_info(&f->node, kam_base_name(f->path), size, buf);
 }
 
 static kam_status_t kam_new_file(kam_volume_t *v, const kam_node_t *node,
@@ -223,6 +241,7 @@ static kam_status_t kam_new_file(kam_volume_t *v, const kam_node_t *node,
         kam_f_write,  kam_f_getpos, kam_f_setpos,  kam_f_getinfo,
         kam_f_setinfo, kam_f_flush};
     kam_file_t *f = 0;
+    kam_usize i = 0;
     kam_status_t s =
         v->bs->alloc_pool(KAM_EFI_LOADER_DATA, sizeof(*f), (void **)&f);
     if (KAM_EFI_ERROR(s))
@@ -231,7 +250,9 @@ static kam_status_t kam_new_file(kam_volume_t *v, const kam_node_t *node,
     f->vol = v;
     f->node = *node;
     f->pos = 0;
-    kam_base_name(f->name, path);
+    do {
+        f->path[i] = path[i];
+    } while (path[i++]);
     *out = &f->proto;
     return KAM_EFI_SUCCESS;
 }
@@ -245,12 +266,14 @@ static kam_status_t kam_f_open(kam_file_proto_t *self, kam_file_proto_t **out,
     (void)attrs;
     if (mode != KAM_EFI_FILE_MODE_READ)
         return KAM_EFI_WRITE_PROTECTED;
-    s = kam_fs_find(&dir->vol->fs, &dir->node, name, &node);
+    if (!kam_full_path(dir->vol, dir->path, name))
+        return KAM_EFI_NOT_FOUND;
+    s = kam_fs_find(&dir->vol->fs, dir->vol->path, &node);
     if (s != KAM_FS_OK)
         return kam_drv_status(s);
     if (node.type != KAM_NODE_FILE && node.type != KAM_NODE_DIR)
         return KAM_EFI_NOT_FOUND;
-    return kam_new_file(dir->vol, &node, name, out);
+    return kam_new_file(dir->vol, &node, dir->vol->path, out);
 }
 
 static kam_status_t kam_v_open(kam_fs_proto_t *self, kam_file_proto_t **root) {

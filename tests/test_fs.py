@@ -16,7 +16,12 @@ import unittest
 from typing import Dict, List
 
 FSCHECK = MKE2FS = ''
-FUZZ_RUNS = 400
+FUZZ_RUNS = 3000
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def run(*args: str) -> None:
+    subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 
 
 def sha(path: str) -> str:
@@ -195,11 +200,35 @@ class ExtTest(unittest.TestCase):
         for i, options in enumerate((
                 ('-t', 'ext4', '-b', '1024'), ('-t', 'ext4'),
                 ('-t', 'ext2', '-b', '1024'))):
-            img = self.image(f'fuzz{i}', small, *options, '-N', '64',
-                             size='2M')
-            r = fscheck(img, 'fuzz', str(i + 1), str(FUZZ_RUNS))
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
-            self.assertNotIn(' 0 mounted', r.stdout)
+            self.fuzz(self.image(f'fuzz{i}', small, *options, '-N', '64',
+                                 size='2M'))
+        fat = os.path.join(self.tmp.name, 'fat')
+        run(sys.executable, os.path.join(ROOT, 'tools/mkesp.py'), '--out',
+            fat, '--superfloppy', '--sectors', '8192', '--extra',
+            f'{small}/vmlinuz:KAM/a-kernel-with-a-long-name', '--extra',
+            f'{small}/loader/entries/a.conf:LOADER/ENTRIES/A.CON')
+        self.fuzz(fat)
+
+    def fuzz(self, img: str) -> None:
+        r = fscheck(img, 'fuzz', '1', str(FUZZ_RUNS))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-3000:])
+        self.assertNotIn(' 0 mounted', r.stdout)
+
+    def test_indexed_directory(self) -> None:
+        """mke2fs writes plain directories, Linux indexes the long ones."""
+        img = self.image('htree', self.tree, '-t', 'ext4')
+        before = fscheck(img).stdout.splitlines()
+        # 1 = errors fixed: with -D it always changes the directories.
+        r = subprocess.run([os.path.join(os.path.dirname(MKE2FS), 'e2fsck'),
+                            '-fyD', img], capture_output=True, text=True,
+                           check=False)
+        self.assertLessEqual(r.returncode, 1, r.stdout + r.stderr)
+        with open(img, 'rb') as f:
+            f.seek(1024 + 0x5C)
+            self.assertTrue(f.read(1)[0] & 0x20)  # dir_index
+        after = fscheck(img).stdout.splitlines()
+        self.assertEqual(sorted(after), sorted(before))
+        self.assertNotEqual(after, before, 'the order did not change')
 
 
 def make_small(root: str) -> None:

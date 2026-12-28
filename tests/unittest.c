@@ -851,7 +851,7 @@ static kam_fs_status_t fat_find(const char *path, kam_node_t *f) {
     for (i = 0; path[i]; i++)
         wide[i] = (kam_char16)path[i];
     wide[i] = 0;
-    return kam_fs_find(&fat, NULL, wide, f);
+    return kam_fs_find(&fat, wide, f);
 }
 
 static kam_fs_status_t fat_mount(void) {

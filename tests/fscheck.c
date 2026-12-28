@@ -22,11 +22,19 @@
 typedef struct image {
     kam_u8 *data;
     kam_u64 sectors;
+    kam_u8 *meta; /* 1 = the walk without file content read this sector */
+    kam_u64 *list; /* the numbers of those sectors */
+    kam_u64 listed;
 } image_t;
+
+#define PATHS_MAX 256
+static char *paths[PATHS_MAX]; /* found by the first walk */
+static int path_count;
 
 static kam_blk_t blk;
 static kam_fs_t fs;
 static int quiet;
+static int learning; /* the first walk of a fuzz run: names, no content */
 static long budget; /* files that a damaged image may still show */
 
 static int image_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
@@ -35,6 +43,8 @@ static int image_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
         printf("FAIL: read outside of the disk\n");
         exit(3);
     }
+    if (learning)
+        memset(m->meta + lba, 1, count);
     memcpy(buf, m->data + lba * 512, (size_t)count * 512);
     return 0;
 }
@@ -49,6 +59,10 @@ static void show_file(const char *path, const kam_node_t *n) {
     kam_u64 size = quiet && n->size > READ_MAX ? READ_MAX : n->size;
     kam_fs_status_t s;
     int i;
+    if (learning) /* the last byte: its block map is metadata too */
+        size = 0;
+    if (learning && n->size)
+        s = kam_fs_read(&fs, n, n->size - 1, &sum[0], 1);
     buf = malloc(size ? size : 1);
     if (!buf)
         die("out of memory");
@@ -76,7 +90,17 @@ static void show_link(const char *path, const kam_node_t *n) {
 
 static void walk(const char *path, const kam_node_t *dir, int depth);
 
+static void learn(const char *path) {
+    if (path_count < PATHS_MAX) {
+        paths[path_count] = strdup(path);
+        if (!paths[path_count++])
+            die("out of memory");
+    }
+}
+
 static void show(const char *path, const kam_node_t *n, int depth) {
+    if (learning)
+        learn(path);
     switch (n->type) {
     case KAM_NODE_FILE:
         show_file(path, n);
@@ -123,11 +147,11 @@ static void find(const char *path) {
     kam_fs_status_t s;
     if (!kam_utf16(wide, KAM_FS_PATH, path))
         die("path too long");
-    s = kam_fs_find(&fs, NULL, wide, &n);
-    if (s != KAM_FS_OK)
-        printf("status %d\n", (int)s);
-    else
+    s = kam_fs_find(&fs, wide, &n);
+    if (s == KAM_FS_OK)
         show(path, &n, DEPTH_MAX);
+    else if (!quiet)
+        printf("status %d\n", (int)s);
 }
 
 static kam_u64 seed;
@@ -139,40 +163,71 @@ static kam_u64 random64(void) {
     return seed;
 }
 
-/* Damage between 1 and 8 places, mostly where the file system keeps its
- * metadata: a place that is not zero. Returns how many bytes changed. */
-static int damage(kam_u8 *data, kam_u64 bytes, kam_u64 *at, kam_u8 *old) {
+/* Damage between 1 and 8 places in the metadata, mostly bytes that are not
+ * zero. Returns how many bytes changed. */
+static int damage(const image_t *m, kam_u64 *at, kam_u8 *old) {
     int n = 1 + (int)(random64() % 8), i;
     for (i = 0; i < n; i++) {
         int tries;
         for (tries = 0; tries < 64; tries++) {
-            at[i] = random64() % bytes;
-            if (data[at[i]])
+            at[i] = m->list[random64() % m->listed] * 512 + random64() % 512;
+            if (m->data[at[i]])
                 break;
         }
-        old[i] = data[at[i]];
-        data[at[i]] = random64() % 4 == 0 ? 0xFF : (kam_u8)random64();
+        old[i] = m->data[at[i]];
+        m->data[at[i]] = random64() % 4 == 0 ? 0xFF : (kam_u8)random64();
     }
     return n;
 }
 
+/* Walk the healthy image: which sectors hold metadata, and which paths
+ * there are. */
+static void learn_image(image_t *m) {
+    kam_u64 i;
+    m->meta = calloc(m->sectors, 1);
+    m->list = malloc((size_t)m->sectors * sizeof(*m->list));
+    if (!m->meta || !m->list)
+        die("out of memory");
+    quiet = 1;
+    learning = 1;
+    budget = 2000;
+    kam_blk_init(&blk, image_read, m, 0, m->sectors);
+    if (kam_fs_mount(&fs, &blk) != KAM_FS_OK)
+        die("the healthy image does not mount");
+    walk("", &fs.root, 0);
+    learning = 0;
+    m->listed = 0;
+    for (i = 0; i < m->sectors; i++) {
+        if (m->meta[i])
+            m->list[m->listed++] = i;
+    }
+    if (path_count == 0)
+        die("the healthy image is empty");
+}
+
 static void fuzz(image_t *m, long runs) {
     long r, mounted = 0;
-    quiet = 1;
+    learn_image(m);
     for (r = 0; r < runs; r++) {
         kam_u64 at[8];
         kam_u8 old[8];
-        int n = damage(m->data, m->sectors * 512, at, old);
+        int n = damage(m, at, old);
         budget = 2000;
         kam_blk_init(&blk, image_read, m, 0, m->sectors);
         if (kam_fs_mount(&fs, &blk) == KAM_FS_OK) {
             mounted++;
+            find(paths[random64() % (kam_u64)path_count]);
             walk("", &fs.root, 0);
         }
         while (n-- > 0)
             m->data[at[n]] = old[n];
     }
-    printf("fuzz: %ld runs, %ld mounted\n", runs, mounted);
+    printf("fuzz: %ld runs, %ld mounted, %llu metadata sectors\n", runs,
+           mounted, m->listed);
+    while (path_count > 0)
+        free(paths[--path_count]);
+    free(m->meta);
+    free(m->list);
 }
 
 static image_t load(const char *path) {

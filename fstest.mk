@@ -35,6 +35,8 @@ ext_volume = rm -rf $(1).tree && mkdir -p $(1).tree/boot/deep && \
 	cp $(BUILD)/test_initrd.img $(1).tree/boot/initrd.img-6.12.1 && \
 	cp $(4) $(1).tree/boot/ONEXT.EFI && \
 	cp $(4) $(1).tree/boot/deep/HIDDEN.EFI && \
+	ln -s ../vmlinuz.efi $(1).tree/boot/LINKED.EFI && \
+	ln -s boot/ONEXT.EFI $(1).tree/vmlinuz.efi && \
 	ln -s boot/vmlinuz-6.12.1 $(1).tree/vmlinuz && \
 	ln -s /boot/initrd.img-6.12.1 $(1).tree/initrd.img && \
 	$(MKE2FS) -q -F -t ext4 -L $(EXT_LABEL) -U $(EXT_UUID) \
@@ -64,6 +66,8 @@ test-ext-x64 test-ext-aa64: test-ext-%: $(BUILD)/esp_ext_%.img
 	$(call ext_boot,$*,linux,,KAM-LINUX-OK)
 	$(call ext_boot,$*,scan,4,KAM-HELLO)
 	grep -a -q "ONEXT.EFI" $(BUILD)/test_ext_$*_scan.log
+	grep -a -q "LINKED.EFI" $(BUILD)/test_ext_$*_scan.log || \
+	  (echo "FAIL: a link out of /boot is not in the menu"; exit 1)
 	! grep -a -q "HIDDEN.EFI" $(BUILD)/test_ext_$*_scan.log
 	$(call ext_boot,$*,nowhere,3,volume unavailable)
 	grep -a -q "no volume no-such-disk" $(BUILD)/test_ext_$*_nowhere.log

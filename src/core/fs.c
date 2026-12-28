@@ -236,8 +236,8 @@ static kam_fs_status_t kam_fs_step(kam_fs_t *fs, kam_trail_t *t,
     return KAM_FS_OK;
 }
 
-kam_fs_status_t kam_fs_find(kam_fs_t *fs, const kam_node_t *from,
-                            const kam_char16 *path, kam_node_t *out) {
+kam_fs_status_t kam_fs_find(kam_fs_t *fs, const kam_char16 *path,
+                            kam_node_t *out) {
     kam_trail_t t;
     const char *p = fs->path;
     kam_usize i;
@@ -249,7 +249,7 @@ kam_fs_status_t kam_fs_find(kam_fs_t *fs, const kam_node_t *from,
     }
     t.depth = 0;
     t.links = 0;
-    t.node[0] = from && *p != '/' ? *from : fs->root;
+    t.node[0] = fs->root;
     for (;;) {
         kam_fs_status_t s;
         while (*p == '/')

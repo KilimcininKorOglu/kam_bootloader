@@ -107,10 +107,10 @@ kam_fs_status_t kam_fs_mount(kam_fs_t *fs, kam_blk_t *b);
 kam_fs_status_t kam_fs_next(kam_fs_t *fs, const kam_node_t *dir, kam_u64 *pos,
                             kam_dirent_t *out);
 
-/* Follow path ('\' or '/' separators) and its symbolic links. from: the
- * directory a relative path starts in, 0 = the root. */
-kam_fs_status_t kam_fs_find(kam_fs_t *fs, const kam_node_t *from,
-                            const kam_char16 *path, kam_node_t *out);
+/* Follow path ('\' or '/' separators) and its symbolic links, always from
+ * the root: no file system here can tell the parent of a directory. */
+kam_fs_status_t kam_fs_find(kam_fs_t *fs, const kam_char16 *path,
+                            kam_node_t *out);
 
 /* n bytes from at. BROKEN when they do not lie inside of the file. */
 kam_fs_status_t kam_fs_read(kam_fs_t *fs, const kam_node_t *node, kam_u64 at,
