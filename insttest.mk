@@ -29,7 +29,8 @@ test-installed-x64: $(BUILD)/esp_installed.img
 # --- The installer, in a real Debian or Ubuntu. Not part of test-all, because it needs
 # a system image and packages (see tests/test_install.py):
 #   make test-install IMAGE=debian-13-genericcloud-amd64.raw PACKAGES=debs
-# CASES picks some of: mbr bios xfs lvm btrfs uefi refuse secboot.
+# CASES picks some of: mbr bios xfs lvm btrfs luks luksuefi lukslvm
+# uefi refuse secboot.
 QEMU_X64_VARS ?= /opt/homebrew/share/qemu/edk2-i386-vars.fd
 test-install: packages-deb $(SHIM)/OVMF_VARS_4M.ms.fd
 	python3 tests/test_install.py --image $(IMAGE) --packages $(PACKAGES) \

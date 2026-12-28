@@ -252,6 +252,12 @@ IMAGES: Dict[str, Tuple[int, str]] = {
     'luks1': (12, CRYPT_OLD),
     'luks1-512': (12, CRYPT_OLD512),
     'luks2-boot': (16, CRYPT_BOOT),
+    'luks-empty': (200, CRYPT + LUKS2.format(
+        6, 512, 64, '--pbkdf argon2id --pbkdf-parallel 1 $ARGON') + '''
+cryptsetup open --key-file $K/a $D kamcrypt
+mkfs.ext4 -q -O ^has_journal -U ''' + UUID + ''' /dev/mapper/kamcrypt
+cryptsetup close kamcrypt
+'''),
     'lvm-empty': (200, LVM_ONE.format('vgempty', 60) +
                   'vgchange -qq -an vgempty\n'),
 }

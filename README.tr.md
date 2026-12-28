@@ -218,9 +218,12 @@ sudo kam-install install
   `sudo kam-install entries` çalıştırın.
 - `/boot`; ext2, ext3, ext4, XFS, btrfs veya FAT olmalıdır. Bir disk bölümünde
   ya da linear veya striped bir LVM mantıksal bölümünde durabilir. BIOS'ta
-  birimin tamamı tek diskte olmalıdır. Şifreleme, RAID 5 veya 6 kullanan btrfs
-  ve thin, RAID veya cache türündeki LVM bölümleri reddedilir, bu durumda
-  hiçbir şey değişmez.
+  birimin tamamı tek diskte olmalıdır. RAID 5 veya 6 kullanan btrfs ile thin,
+  RAID veya cache türündeki LVM bölümleri reddedilir, bu durumda hiçbir şey
+  değişmez.
+- `/boot`, LUKS ile şifrelenmiş bir bölümde olabilir, bkz.
+  [Şifreli diskler](#şifreli-diskler). Bu durumda KAM parolayı her açılışta,
+  menüden önce sorar. BIOS'ta ise son girdiyi hatırlamaz.
 - btrfs'te `/boot`, varsayılan alt birimde veya birimin en üst düzeyindeki bir
   alt birimde (örneğin `@`) olmalıdır.
 - UEFI: KAM kendi `EFI/KAM` dizinine kurulur ve ilk açılış kaydı olur. Diğer

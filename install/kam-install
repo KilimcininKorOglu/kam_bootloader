@@ -102,10 +102,18 @@ is_lvm() { # NAME in /sys/class/block
     esac
 }
 
-# The partitions below a block device: itself, or those of a logical volume.
-# A volume with a snapshot lies on another one, hence the recursion.
+is_luks() { # NAME: an open encrypted disk
+    case $(cat "/sys/class/block/$1/dm/uuid" 2>/dev/null) in
+    CRYPT-LUKS[12]-*) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+# The partitions below a block device: itself, or those of a logical volume or
+# of an encrypted disk. A volume with a snapshot lies on another one, hence the
+# recursion.
 parts_of() ( # NAME
-    if ! is_lvm "$1"; then
+    if ! is_lvm "$1" && ! is_luks "$1"; then
         echo "$1"
         return
     fi
@@ -114,8 +122,45 @@ parts_of() ( # NAME
     done | sort -u
 )
 
+# The partitions with encryption below a block device.
+locked_of() ( # NAME
+    for l_slave in "/sys/class/block/$1/slaves/"*; do
+        [ -e "$l_slave" ] || continue
+        if is_luks "$1"; then
+            basename "$l_slave"
+        else
+            locked_of "$(basename "$l_slave")"
+        fi
+    done | sort -u
+)
+
+# KAM opens what cryptsetup makes by default, on a partition.
+check_locked() { # PARTITION
+    need cryptsetup
+    [ -f "/sys/class/block/$1/partition" ] ||
+        die "/boot is on $BOOT_SRC. KAM opens encrypted partitions only"
+    cryptsetup luksDump "/dev/$1" >"$TMP/luks" ||
+        die "the header of the encrypted partition /dev/$1 cannot be read"
+    # The names differ between LUKS1 and LUKS2. A slot without a passphrase
+    # has the same lines.
+    awk '
+        /^Cipher name:/ { cipher = $3 }
+        /^Cipher mode:/ { ciphers[cipher "-" $3] }
+        /^[ \t]+[Cc]ipher( key)?:/ && $2 != "key:" { ciphers[$NF] }
+        /^Hash spec:/ || /^[ \t]+(AF h|H)ash:/ { hashes[$NF] }
+        /^Requirements:/ && NF > 1 { bad = "an unfinished change (" $2 ")" }
+        /^[ \t]+integrity:/ { bad = "integrity" }
+        END {
+            for (c in ciphers) if (c != "aes-xts-plain64") bad = c
+            for (h in hashes) if (h !~ /^sha(1|256|512)$/) bad = h
+            if (bad != "") { print bad; exit 1 }
+        }' "$TMP/luks" >"$TMP/bad" ||
+        die "the encrypted partition /dev/$1 uses $(cat "$TMP/bad"), which KAM cannot open"
+}
+
 # How a logical volume is made: linear, striped, thin, ...
 targets_of() ( # NAME
+    ! is_luks "$1" || return 0 # LVM below it: check_locked refuses that
     is_lvm "$1" || return 0
     dmsetup table "$(cat "/sys/class/block/$1/dm/name")" || echo x x unknown
     for t_slave in "/sys/class/block/$1/slaves/"*; do
@@ -139,7 +184,11 @@ check_parts() { # NAME
         die "/boot is on $BOOT_SRC. KAM reads linear and striped logical volumes only"
     for c_part in $(parts_of "$1"); do
         [ -f "/sys/class/block/$c_part/partition" ] ||
-            die "/boot is on $BOOT_SRC. KAM reads plain partitions and LVM only"
+            die "/boot is on $BOOT_SRC. KAM reads partitions, LVM and LUKS only"
+    done
+    for c_part in $(locked_of "$1"); do
+        check_locked "$c_part"
+        LOCKED="$LOCKED $c_part"
     done
 }
 
@@ -169,13 +218,14 @@ check_btrfs() {
     PARTS=$(ls "$c_sys/devices")
     [ "$(echo "$PARTS" | wc -l)" -gt 1 ] || return 0
     for c_part in $PARTS; do
-        ! is_lvm "$c_part" ||
-            die "/boot is on several logical volumes. KAM reads btrfs on several disks from plain partitions only"
+        if is_lvm "$c_part" || is_luks "$c_part"; then
+            die "/boot is on several logical volumes or encrypted disks. KAM reads btrfs on several disks from plain partitions only"
+        fi
     done
 }
 
-# Sets BOOT_SRC, BOOT_UUID, PARTS and PREFIX, which is /boot as the boot
-# loader sees it. Dies when KAM cannot read the kernels.
+# Sets BOOT_SRC, BOOT_UUID, PARTS, LOCKED (those with encryption) and PREFIX,
+# which is /boot as the boot loader sees it. Dies when KAM cannot read the kernels.
 find_boot() {
     BOOT_SRC=$(mounted SOURCE /boot)
     BOOT_SRC=${BOOT_SRC%%\[*} # the subvolume follows in brackets
@@ -187,7 +237,7 @@ find_boot() {
     esac
     [ "$(mounted TARGET /boot)" = /boot ] && PREFIX= || PREFIX=/boot
     [ -n "$BOOT_UUID" ] || die "the file system of /boot has no UUID"
-    PARTS=$(basename "$(readlink -f "$BOOT_SRC")")
+    PARTS=$(basename "$(readlink -f "$BOOT_SRC")") LOCKED=
     if [ "$b_type" = btrfs ]; then
         b_top=$(mounted FSROOT /boot)
         b_top=${b_top%/}
@@ -340,10 +390,15 @@ recovery_words() {
 
 # KAM writes the entry that was started last over these bytes. It never makes
 # the file or changes its size. It never writes to XFS, where the journal may
-# hold a newer copy of any block, or to btrfs, which has checksums.
+# hold a newer copy of any block, to btrfs, which has checksums, or to an
+# encrypted disk.
 write_memory() { # DIRECTORY
     if [ "$1" = /boot/KAM ]; then
         m_type=$(mounted FSTYPE /boot)
+        [ -z "$LOCKED" ] || {
+            say "KAM cannot remember the last entry, because /boot is encrypted"
+            return 0
+        }
         case $m_type in
         xfs | btrfs)
             say "KAM cannot remember the last entry, because /boot is on $m_type"
@@ -362,10 +417,29 @@ write_memory() { # DIRECTORY
 write_config() { # DIRECTORY
     mkdir -p "$1"
     write_memory "$1"
-    [ ! -f "$1/KAM.INI" ] || return 0
-    printf '%s\n' '# Settings of KAM. The kernels need no lines here.' \
-        'timeout 5' "recovery $(recovery_words)" >"$1/KAM.INI.new"
-    replace "$1/KAM.INI.new" "$1/KAM.INI"
+    [ -f "$1/KAM.INI" ] || {
+        printf '%s\n' '# Settings of KAM. The kernels need no lines here.' \
+            'timeout 5' "recovery $(recovery_words)" >"$1/KAM.INI.new"
+        replace "$1/KAM.INI.new" "$1/KAM.INI"
+    }
+    [ -z "$LOCKED" ] || write_unlock "$1"
+}
+
+# The disk of /boot must be open before the menu, or no kernel is in there.
+# KAM asks by itself when its settings are on that disk.
+write_unlock() { # DIRECTORY
+    say "KAM asks for the passphrase of the encrypted disk at every start, with the US keyboard layout. Linux asks for it again"
+    [ "$1" != /boot/KAM ] && [ "$ACTION" = install ] || return 0
+    for w_part in $LOCKED; do
+        w_uuid=$(cryptsetup luksUUID "/dev/$w_part")
+        ! grep -Eiq "^[[:space:]]*unlock[[:space:]]+${w_uuid}[[:space:]]*\$" \
+            "$1/KAM.INI" || continue
+        {
+            printf '%s\n' "unlock $w_uuid"
+            cat "$1/KAM.INI"
+        } >"$1/KAM.INI.new"
+        replace "$1/KAM.INI.new" "$1/KAM.INI"
+    done
 }
 
 # ---------------- BIOS ----------------

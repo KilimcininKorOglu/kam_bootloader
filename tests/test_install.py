@@ -5,13 +5,14 @@ system with it, take it away again and start it with its own boot loader.
 IMAGE is a raw cloud image for amd64 (debian-13-genericcloud or
 ubuntu-26.04-server-cloudimg), it is never changed. PACKAGES is a directory
 with the .deb files that the image lacks. Debian: efibootmgr, libefiboot1t64,
-libefivar1t64, sbsigntool, and lvm2 and btrfs-progs with what they depend on.
+libefivar1t64, sbsigntool, and lvm2, btrfs-progs and cryptsetup-bin with what
+they depend on.
 Ubuntu: none.
 Usage: test_install.py --image IMAGE --packages DIR --build build
            --kam KAM.deb --firmware CODE.fd --vars VARS.fd
            --e2fsprogs DIR [CASE...]
-Cases: mbr (needs /boot on the root partition) bios xfs lvm btrfs uefi refuse
-secboot (needs build/shim). They run side by side.
+Cases: mbr (needs /boot on the root partition) bios xfs lvm btrfs luks
+luksuefi uefi refuse secboot (needs build/shim). They run side by side.
 """
 import argparse
 import lzma
@@ -22,12 +23,17 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Sequence, Tuple
 
+# Seconds for one step of a guest, also on a computer with other work.
+LIMIT = 900
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..', 'tools')
+sys.path.insert(0, TOOLS)
+from expect_boot import keys_of, send, wait_for  # noqa: E402
 SECTOR = 512
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')  # x86-64
 BOOT_TYPE = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')  # /boot
@@ -245,6 +251,67 @@ kam-install install
 kam-install status | grep 'KAM starts from /dev/vdc'
 [ -s /boot/KAM/STATE ]
 '''
+# The system opens the disk of /boot with a key file, before it mounts it.
+OPEN_LUKS = r'''
+printf 'first pass' > /root/luks.key
+chmod 600 /root/luks.key
+printf '%s\n' '[Unit]' 'DefaultDependencies=no' 'After=systemd-udevd.service' \
+    '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' \
+    'ExecStart=/bin/sh -c "udevadm settle; cryptsetup open --key-file \
+/root/luks.key UUID=00000006-c0de-424a-9c4b-faec4434d234 kamboot; \
+udevadm settle"' > /etc/systemd/system/kam-open.service
+systemctl daemon-reload
+systemctl start kam-open.service
+BOOT=/dev/mapper/kamboot
+OPT=defaults,x-systemd.requires=kam-open.service
+'''
+# A logical volume in the encrypted disk instead of a file system.
+LVM_IN_LUKS = r'''
+wipefs -q -a $BOOT
+pvcreate -y $BOOT
+vgcreate vgcrypt $BOOT
+lvcreate -y -W n -n boot -L 150M vgcrypt
+mkfs.ext4 -q /dev/vgcrypt/boot
+BOOT=/dev/vgcrypt/boot
+'''
+# A cipher or a hash that KAM does not know is refused before the first write.
+ON_LUKS = r'''
+[ "$(findmnt -n -o SOURCE /boot)" = /dev/mapper/kamboot ]
+mkdir /root/bin
+cat > /root/bin/cryptsetup <<'END'
+#!/bin/sh
+/usr/sbin/cryptsetup "$@" | sed "$(cat /root/edit)"
+END
+chmod +x /root/bin/cryptsetup
+for edit in 's/aes-xts-plain64/serpent-xts-plain64/' 's/sha256/whirlpool/'; do
+    echo "$edit" > /root/edit
+    fails env PATH=/root/bin:$PATH kam-install install > /root/out 2>&1
+    cat /root/out
+    grep 'which KAM cannot open' /root/out
+    [ ! -e /boot/KAM ]
+    [ ! -e /boot/loader ]
+    [ ! -e /var/lib/kam ]
+done
+'''
+BIOS_LUKS = r'''
+kam-install install > /root/out
+cat /root/out
+grep 'because /boot is encrypted' /root/out
+kam-install status | grep 'KAM starts from /dev/vdc'
+[ -s /boot/KAM/KAM.INI ]
+[ ! -e /boot/KAM/STATE ]
+'''
+UEFI_LUKS = r'''
+mkdir -p /boot/efi/KAM
+printf 'timeout 5\n' > /boot/efi/KAM/KAM.INI
+kam-install install
+kam-install install
+[ "$(grep -c unlock /boot/efi/KAM/KAM.INI)" = 1 ]
+[ "$(head -n 1 /boot/efi/KAM/KAM.INI)" = \
+    'unlock 00000006-c0de-424a-9c4b-faec4434d234' ]
+[ -s /boot/efi/KAM/STATE ]
+[ ! -e /boot/KAM ]
+'''
 OFF_SECOND = r'''
 fails grep BOOT_IMAGE= /proc/cmdline
 kam-install status | grep 'KAM starts from /dev/vda'
@@ -284,7 +351,7 @@ refused() { # DISK VOLUME SECTORS MESSAGE
 refused /dev/vdc /dev/vdc1 63 'no room for KAM'
 refused /dev/vdd /dev/vdd2 4096 'has no BIOS boot partition'
 refused /dev/vde /dev/vde1 2048 'no room for KAM'
-refused /dev/vdf /dev/vdf 2 'plain partitions and LVM only'
+refused /dev/vdf /dev/vdf 2 'partitions, LVM and LUKS only'
 mount -t tmpfs none /boot
 fails kam-install install --bios > /root/out 2>&1
 grep 'which KAM cannot read' /root/out
@@ -345,6 +412,7 @@ echo "GRUBS=$(ls /boot/efi/EFI/*/grubx64.efi | grep -vc EFI/KAM)"
 CONFIRM = ['Press any key', r'\r', 'Enroll MOK', r'\d\r', 'Continue', r'\d\r',
            'Enroll the key(s)?', r'\d\r', 'Password', r'kamtest\r', 'Reboot',
            r'\r', 'GRUB', '', 'login:']
+ASKED = ['Passphrase for my disk', r'first pass\r', 'disk: open', '']
 WITH_KAM = ['Booting 1 in', '', 'login:']
 WITH_GRUB = ['GRUB', '', 'login:']
 # The last item of the menu, then its first entry.
@@ -437,12 +505,14 @@ class Machine:
 
     def boot(self, name: str, steps: List[str]) -> None:
         run([sys.executable, os.path.join(TOOLS, 'expect_boot.py'),
-             self.path(name + '.log'), '300'] + steps + ['--'] +
+             self.path(name + '.log'), str(LIMIT)] + steps + ['--'] +
             self.command(self.drives()))
 
-    def job(self, name: str, script: str, direct: bool = False) -> None:
+    def job(self, name: str, script: str, direct: bool = False,
+            asked: Sequence[str] = ()) -> None:
         """Run a script as root in the system. It must end with 0. direct
-        starts the kernel without the boot loader of the disk."""
+        starts the kernel without the boot loader of the disk. asked: the
+        questions of KAM on the way, each with its answer."""
         tree = self.path(name)
         os.mkdir(tree)
         with open(os.path.join(tree, 'job.sh'), 'w', encoding='ascii') as f:
@@ -454,7 +524,7 @@ class Machine:
         extra = ['-no-reboot', '-drive', f'if=virtio,format=raw,file={volume}']
         extra += self.drives()
         self.wait(name, self.command(
-            extra + (self.direct_boot() if direct else [])))
+            extra + (self.direct_boot() if direct else [])), asked)
 
     def make_ext4(self, name: str, tree: str, size: str, label: str) -> str:
         volume = self.path(name)
@@ -473,11 +543,28 @@ class Machine:
                 'systemd.run_success_action=poweroff-force '
                 f'systemd.run="/bin/sh -c \'{shell}\'"']
 
-    def wait(self, name: str, command: List[str]) -> None:
+    @staticmethod
+    def answer(proc: 'subprocess.Popen[bytes]', log: str,
+               asked: Sequence[str]) -> None:
+        at = 0
+        for text, keys in zip(asked[0::2], asked[1::2]):
+            at = wait_for(proc, log, text.encode(), at, time.time() + LIMIT)
+            if at < 0:
+                raise Failed(f'no "{text}" in {log}')
+            send(proc, keys_of(keys))
+
+    def wait(self, name: str, command: List[str],
+             asked: Sequence[str]) -> None:
         log = self.path(name + '.log')
         with open(log, 'wb') as out:
-            subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
-                           stderr=subprocess.STDOUT, timeout=300, check=True)
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out,
+                                  stderr=subprocess.STDOUT) as proc:
+                try:
+                    self.answer(proc, log, asked)
+                    if proc.wait(LIMIT):
+                        raise Failed(f'QEMU failed, see {log}')
+                finally:
+                    proc.kill()
         with open(log, 'rb') as f:
             text = f.read().replace(b'\0', b'').decode('utf-8', 'replace')
         if not re.search(r'JOB-EXIT 0\b', text):
@@ -581,22 +668,28 @@ def case_mbr(m: Machine) -> None:
     m.boot('grub', WITH_GRUB)
 
 
-def second_disk(m: Machine, image: str, setup: str, install: str,
-                after: str) -> None:
-    """BIOS with /boot on a second disk. The computer starts from that disk as
-    soon as KAM is on it."""
+def boot_disk(m: Machine, image: str) -> str:
+    """A second disk with this volume in its first partition."""
     with lzma.open(os.path.join(HERE, 'images', image)) as f:
         volume = f.read()
     disk = m.path('boot.img')
     mbr_disk(disk, volume, 2048, 0)
     m.more = [('raw', disk)]
+    return disk
+
+
+def second_disk(m: Machine, image: str, setup: str, install: str,
+                after: str, asked: Sequence[str] = ()) -> None:
+    """BIOS with /boot on a second disk. The computer starts from that disk as
+    soon as KAM is on it."""
+    disk = boot_disk(m, image)
     m.job('setup', SETUP + setup + MOVE_BOOT, direct=True)
     m.job('install', options_line(m) + install + HOOKS)
     m.more = [(m.format, m.disk)]
     m.disk, m.format = disk, 'raw'
-    m.boot('kam', WITH_KAM)
+    m.boot('kam', [*asked, *WITH_KAM])
     # The machine lost its power there. /boot was not unmounted.
-    m.job('uninstall', after + OFF_SECOND)
+    m.job('uninstall', after + OFF_SECOND, asked=asked)
 
 
 def case_xfs(m: Machine) -> None:
@@ -614,9 +707,34 @@ def case_lvm(m: Machine) -> None:
                 BY_KAM)
 
 
+def case_luks(m: Machine) -> None:
+    second_disk(m, 'luks-empty.img.xz', OPEN_LUKS, ON_LUKS + BIOS_LUKS, '',
+                ASKED)
+
+
+def luks_uefi(m: Machine, setup: str, check: str) -> None:
+    boot_disk(m, 'luks-empty.img.xz')
+    m.use_uefi(m.a.firmware, m.a.vars, False)
+    m.job('setup', SETUP + OPEN_LUKS + setup + MOVE_BOOT, direct=True)
+    m.job('install', options_line(m) + check + UEFI_LUKS + HOOKS)
+    m.boot('kam', ASKED + WITH_KAM)
+    m.job('uninstall', BY_HAND + UNINSTALL + NO_ENTRY, asked=ASKED)
+    m.boot('grub', WITH_GRUB)
+
+
+def case_luksuefi(m: Machine) -> None:
+    luks_uefi(m, '', ON_LUKS)
+
+
+def case_lukslvm(m: Machine) -> None:
+    luks_uefi(m, LVM_IN_LUKS, '[ "$(findmnt -n -o SOURCE /boot)" = '
+              '/dev/mapper/vgcrypt-boot ]\n')
+
+
 CASES: Dict[str, Callable[[Machine], None]] = {
     'mbr': case_mbr, 'bios': case_bios, 'xfs': case_xfs, 'lvm': case_lvm,
-    'btrfs': case_btrfs, 'uefi': case_uefi, 'refuse': case_refuse,
+    'btrfs': case_btrfs, 'luks': case_luks, 'luksuefi': case_luksuefi,
+    'lukslvm': case_lukslvm, 'uefi': case_uefi, 'refuse': case_refuse,
     'secboot': case_secboot}
 
 

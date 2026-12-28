@@ -209,8 +209,12 @@ sudo kam-install install
   system. After a change of that file run `sudo kam-install entries`.
 - `/boot` must be on ext2, ext3, ext4, XFS, btrfs or FAT, in a partition or in
   a linear or striped logical volume (LVM). On BIOS all of the volume must be
-  on one disk. KAM refuses encryption, btrfs with RAID 5 or 6, and thin, RAID
+  on one disk. The installer refuses btrfs with RAID 5 or 6, and thin, RAID
   or cached logical volumes, and changes nothing then.
+- `/boot` may be on a partition with LUKS encryption, see
+  [Encrypted disks](#encrypted-disks). KAM then asks for the passphrase at
+  every start, before the menu. On BIOS it does not remember the last entry
+  in that case.
 - On btrfs, `/boot` must be in the default subvolume or in one at the top of
   the volume, such as `@`.
 - UEFI: KAM gets its own directory `EFI/KAM` and becomes the first boot
