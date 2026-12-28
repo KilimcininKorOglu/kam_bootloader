@@ -15,8 +15,6 @@
 #include "kam/menu.h"
 #include "kam/password.h"
 
-#define KAM_CONFIG_MAX 8192u
-#define KAM_FOREVER ~(kam_usize)0
 #define KAM_CD_SECTOR 4u /* in 512-byte sectors */
 #define KAM_EFI_PLATFORM 0xEFu
 
@@ -33,7 +31,6 @@ static const kam_char16 KAM_INI_PATH[] = {
 static const kam_char16 KAM_KERNEL_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'K', 'E', 'R', 'N',
     'E',  'L', '.', 'E', 'L',  'F', 0};
-static const char KAM_KERNEL_LABEL[] = "KERNEL.ELF";
 
 static void kam_halt(const char *why) {
     kam_puts(why);
@@ -121,16 +118,16 @@ static void kam_load_config(void) {
     if (s == KAM_FAT_MISSING)
         return;
     if (s == KAM_FAT_OK && f.size > KAM_CONFIG_MAX)
-        kam_halt("KAM: KAM.INI is larger than 8192 bytes, halting\n");
+        kam_halt("KAM: KAM.INI is larger than 32768 bytes, halting\n");
     if (s != KAM_FAT_OK || kam_fat_read(&kam_fat, &f, kam_ini) != KAM_FAT_OK)
         kam_halt("KAM: KAM.INI unreadable, halting\n");
     kam_config_parse(kam_ini, f.size, &kam_cfg);
     if (kam_cfg.pw_error)
         kam_halt("KAM: password setting is broken, halting\n");
     kam_puts("KAM: config entries: ");
-    kam_put_u64(kam_cfg.count);
+    kam_put_u64(kam_cfg.list.count);
     kam_puts(", values ignored: ");
-    kam_put_u64(kam_cfg.skipped);
+    kam_put_u64(kam_cfg.list.skipped);
     kam_putc('\n');
 }
 
@@ -139,24 +136,39 @@ static void kam_add_default(void) {
     kam_fat_file_t f;
     kam_entry_t *e;
     kam_usize i;
-    for (i = 0; i < kam_cfg.count; i++) {
-        if (kam_path_eq(kam_cfg.entries[i].path, KAM_KERNEL_PATH))
+    for (i = 0; i < kam_cfg.list.count; i++) {
+        if (kam_path_eq(kam_cfg.list.entries[i].path, KAM_KERNEL_PATH))
             return;
     }
-    if (i == KAM_SCAN_MAX ||
-        kam_fat_find(&kam_fat, KAM_KERNEL_PATH, &f) != KAM_FAT_OK)
+    if (kam_fat_find(&kam_fat, KAM_KERNEL_PATH, &f) != KAM_FAT_OK)
         return;
-    e = &kam_cfg.entries[kam_cfg.count++];
-    e->kind = KAM_ENTRY_ELF;
-    for (i = 0; KAM_KERNEL_PATH[i]; i++)
-        e->path[i] = KAM_KERNEL_PATH[i];
-    for (i = 0; KAM_KERNEL_LABEL[i]; i++)
-        e->label[i] = KAM_KERNEL_LABEL[i];
+    e = kam_list_add(&kam_cfg.list, KAM_ENTRY_ELF);
+    if (!e)
+        return;
+    e->path = KAM_KERNEL_PATH;
+    e->label = "KERNEL.ELF";
 }
 
 /* ---------------- keyboard and time ---------------- */
 
-/* ASCII of the next key, 0 when none waits. */
+/* BIOS scan codes of the cursor keys, from 0x47. */
+static const kam_u16 kam_scan_keys[] = {
+    KAM_KEY_HOME, KAM_KEY_UP,   KAM_KEY_PGUP, 0, 0, 0,
+    0,            0,            KAM_KEY_END,  KAM_KEY_DOWN, KAM_KEY_PGDN};
+
+#define KAM_SCAN_FIRST 0x47u
+#define KAM_SCAN_KEYS (sizeof(kam_scan_keys) / sizeof(kam_scan_keys[0]))
+
+/* int 16h result in AX. A cursor key has the ASCII code 0, or 0xE0. */
+static kam_u32 kam_key_of(kam_u32 ax) {
+    kam_u32 ascii = ax & 0xFFu;
+    kam_u32 scan = ((ax >> 8) & 0xFFu) - KAM_SCAN_FIRST;
+    if (ascii != 0 && ascii != 0xE0u)
+        return ascii;
+    return scan < KAM_SCAN_KEYS ? kam_scan_keys[scan] : 0;
+}
+
+/* The next key, 0 when none waits. */
 static kam_u32 kam_key(void) {
     kam_bios_regs_t r = {0x0100, 0, 0, 0, 0, 0, 0};
     kam_disk.call(&r, 0x16);
@@ -164,7 +176,7 @@ static kam_u32 kam_key(void) {
         return 0;
     r.eax = 0;
     kam_disk.call(&r, 0x16);
-    return r.eax & 0xFFu;
+    return kam_key_of(r.eax);
 }
 
 static kam_u8 kam_rtc(kam_u8 reg) {
@@ -181,41 +193,47 @@ static kam_u8 kam_seconds(void) {
     return kam_rtc(0);
 }
 
-/* Entry index after a key or timeout seconds. */
-static kam_usize kam_menu_wait(kam_usize timeout, kam_usize def) {
-    kam_u8 last = kam_seconds();
-    while (timeout > 0) {
-        kam_usize sel =
-            kam_menu_key((kam_char16)kam_key(), kam_cfg.count);
-        kam_u8 now = kam_seconds();
-        if (sel < kam_cfg.count)
-            return sel;
-        if (now != last && timeout != KAM_FOREVER)
-            timeout--;
-        last = now;
-    }
-    return def;
+/* ---------------- menu ---------------- */
+
+static kam_u8 kam_last_second;
+
+static void kam_scr_clear(void *ctx) {
+    (void)ctx;
+    kam_cons_clear();
 }
 
-static kam_usize kam_menu(kam_usize timeout) {
-    kam_usize def = kam_cfg.def < kam_cfg.count ? kam_cfg.def : 0;
-    kam_usize i;
-    for (i = 0; i < kam_cfg.count; i++) {
-        kam_put_u64(i + 1);
-        kam_puts(") ");
-        kam_puts(kam_cfg.entries[i].label);
-        kam_puts(kam_kind_name(kam_cfg.entries[i].kind));
-    }
-    if (timeout == KAM_FOREVER) {
-        kam_puts("Select an entry.\n");
+static void kam_scr_print(void *ctx, kam_u32 row, const kam_char16 *line,
+                          int selected) {
+    (void)ctx;
+    kam_cons_row(row, line, selected);
+}
+
+static kam_u32 kam_scr_key(void *ctx) {
+    (void)ctx;
+    return kam_key();
+}
+
+static int kam_scr_tick(void *ctx) {
+    kam_u8 now = kam_seconds();
+    int over = now != kam_last_second;
+    (void)ctx;
+    kam_last_second = now;
+    return over;
+}
+
+static const kam_entry_t *kam_menu(kam_usize timeout, const char *notice) {
+    static const kam_screen_t scr = {0,           KAM_VGA_COLS,  KAM_VGA_ROWS,
+                                     kam_scr_clear, kam_scr_print, kam_scr_key,
+                                     kam_scr_tick};
+    kam_usize sel;
+    if (timeout == 0) {
+        sel = kam_menu_default(&kam_cfg.list, kam_cfg.def);
     } else {
-        kam_puts("Booting ");
-        kam_put_u64(def + 1);
-        kam_puts(" in ");
-        kam_put_u64(timeout);
-        kam_puts("s, or select an entry.\n");
+        kam_last_second = kam_seconds();
+        sel = kam_menu_run(&scr, &kam_cfg.list, timeout, kam_cfg.def, notice);
+        kam_cons_clear();
     }
-    return kam_menu_wait(timeout, def);
+    return &kam_cfg.list.entries[sel];
 }
 
 /* ---------------- password ---------------- */
@@ -268,51 +286,42 @@ static int kam_segments_ok(const kam_seg_t *segs, kam_usize n, kam_u64 file) {
 }
 
 /* Read the file to the top of the usable RAM, so that the kernel can have
- * everything below it. Returns the address, 0 = failed. */
-static kam_u64 kam_load_file(const kam_char16 *path, kam_usize *size) {
+ * everything below it. Returns 0, or why it failed. */
+static const char *kam_load_file(const kam_char16 *path, kam_u64 *at,
+                                 kam_usize *size) {
     kam_fat_file_t f;
-    kam_u64 at;
     kam_fat_status_t s = kam_fat_find(&kam_fat, path, &f);
-    if (s != KAM_FAT_OK) {
-        kam_puts(s == KAM_FAT_MISSING ? "KAM: kernel file missing\n"
-                                      : "KAM: kernel file unreadable\n");
-        return 0;
-    }
-    at = kam_memmap_top(kam_map(), (kam_u64)f.size + KAM_FAT_SECTOR,
-                        KAM_KERNEL_MIN, KAM_MAPPED_END);
-    if (at == 0) {
-        kam_puts("KAM: kernel file does not fit in free RAM\n");
-        return 0;
-    }
-    if (kam_fat_read(&kam_fat, &f, (kam_u8 *)at) != KAM_FAT_OK) {
-        kam_puts("KAM: kernel file unreadable\n");
-        return 0;
-    }
+    if (s != KAM_FAT_OK)
+        return s == KAM_FAT_MISSING ? "KAM: kernel file missing"
+                                    : "KAM: kernel file unreadable";
+    *at = kam_memmap_top(kam_map(), (kam_u64)f.size + KAM_FAT_SECTOR,
+                         KAM_KERNEL_MIN, KAM_MAPPED_END);
+    if (*at == 0)
+        return "KAM: kernel file does not fit in free RAM";
+    if (kam_fat_read(&kam_fat, &f, (kam_u8 *)*at) != KAM_FAT_OK)
+        return "KAM: kernel file unreadable";
     *size = f.size;
-    return at;
+    return 0;
 }
 
-/* Only returns when the kernel cannot start. */
-static void kam_boot_elf(const kam_char16 *path) {
+/* Only returns when the kernel cannot start, with the reason. */
+static const char *kam_boot_elf(const kam_char16 *path) {
     kam_seg_t segs[KAM_ELF_MAXSEG];
     kam_usize nseg = 0, size = 0;
-    kam_u64 file = kam_load_file(path, &size);
-    kam_u64 entry;
-    if (file == 0)
-        return;
+    kam_u64 file = 0, entry;
+    const char *why = kam_load_file(path, &file, &size);
+    if (why)
+        return why;
     entry = kam_elf_prepare((const kam_u8 *)file, size, segs, &nseg);
-    if (entry == 0) {
-        kam_puts("KAM: bad kernel ELF\n");
-        return;
-    }
-    if (!kam_segments_ok(segs, nseg, file)) {
-        kam_puts("KAM: kernel does not fit in free RAM\n");
-        return;
-    }
+    if (entry == 0)
+        return "KAM: bad kernel ELF";
+    if (!kam_segments_ok(segs, nseg, file))
+        return "KAM: kernel does not fit in free RAM";
     kam_elf_commit((const kam_u8 *)file, segs, nseg);
     kam_puts("KAM: jumping to kernel.\n");
     ((kam_kernel_fn)entry)(kam_map());
     kam_halt("KAM: kernel returned, halting.\n");
+    return "";
 }
 
 /* stage2.asm jumps to the first byte of the payload, see the linker
@@ -320,6 +329,7 @@ static void kam_boot_elf(const kam_char16 *path) {
 __attribute__((section(".text.entry"))) void
 kam_bios_main(kam_bios_call_fn call, kam_u32 drive) {
     kam_usize timeout;
+    const char *notice = "";
     kam_u8 *p;
     for (p = kam_bss_start; p < kam_bss_end; p++)
         *p = 0;
@@ -330,14 +340,13 @@ kam_bios_main(kam_bios_call_fn call, kam_u32 drive) {
     kam_open_volume(call, drive);
     kam_load_config();
     kam_add_default();
-    if (kam_cfg.count == 0)
+    if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY)
         kam_halt("KAM: nothing bootable found, halting\n");
-    for (timeout = kam_cfg.timeout;; timeout = KAM_FOREVER) {
-        const kam_entry_t *e = &kam_cfg.entries[kam_menu(timeout)];
+    /* An entry that cannot start leads back to the menu. */
+    for (timeout = kam_cfg.timeout;; timeout = KAM_MENU_FOREVER) {
+        const kam_entry_t *e = kam_menu(timeout, notice);
         kam_password_gate();
-        if (e->kind == KAM_ENTRY_ELF)
-            kam_boot_elf(e->path);
-        else
-            kam_puts("KAM: this entry needs UEFI\n");
+        notice = e->kind == KAM_ENTRY_ELF ? kam_boot_elf(e->path)
+                                          : "KAM: this entry needs UEFI";
     }
 }

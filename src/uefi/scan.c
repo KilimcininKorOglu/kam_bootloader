@@ -4,6 +4,8 @@
  * depth, bounded entries. */
 
 #include "kam/scan.h"
+#include "kam/devpath.h"
+#include "kam/menu.h"
 
 #define KAM_INFO_ATTR_OFF 72u
 #define KAM_INFO_NAME_OFF 80u
@@ -17,21 +19,13 @@ static kam_u64 kam_scan_info[KAM_SCAN_DEPTH]
                             [(KAM_INFO_NAME_OFF + KAM_INFO_NAME_MAX * 2) / 8];
 
 typedef struct kam_scan_job {
-    kam_entry_t *out;
-    kam_usize max;
-    kam_usize count;
+    kam_list_t *list;
+    const kam_u8 *own_path;
     kam_handle_t dev;
     kam_u32 vol;
     int own;  /* the volume we were loaded from */
     int pass;
 } kam_scan_job_t;
-
-static kam_usize kam_strlen16(const kam_char16 *s) {
-    kam_usize n = 0;
-    while (s[n])
-        n++;
-    return n;
-}
 
 static kam_char16 kam_up(kam_char16 c) {
     return (kam_char16)(c >= 'a' && c <= 'z' ? c - 32 : c);
@@ -106,20 +100,46 @@ static int kam_scan_wants(const kam_scan_job_t *j, const kam_char16 *name,
     }
 }
 
+/* In the list already, or this program under another name: shim starts it
+ * as GRUBX64.EFI. Volumes compare by device handle, because the vol tag
+ * depends on the scan order. */
+static int kam_scan_known(const kam_scan_job_t *j, const kam_char16 *path) {
+    kam_usize i;
+    if (j->own && j->own_path && kam_devpath_names(j->own_path, path))
+        return 1;
+    for (i = 0; i < j->list->count; i++) {
+        const kam_entry_t *e = &j->list->entries[i];
+        if (e->dev == j->dev && kam_path_eq(e->path, path))
+            return 1;
+    }
+    return 0;
+}
+
+static const char *kam_scan_label(kam_list_t *l, const kam_char16 *name) {
+    kam_u8 label[KAM_LABEL_CHARS];
+    kam_usize i;
+    for (i = 0; name[i] && i + 1 < KAM_LABEL_CHARS; i++)
+        label[i] = (kam_u8)(name[i] < 128 ? name[i] : '?');
+    return kam_list_text(l, label, i);
+}
+
 static void kam_scan_add(kam_scan_job_t *j, const kam_char16 *prefix,
                          const kam_char16 *name, kam_entry_kind_t kind) {
-    kam_entry_t *e = &j->out[j->count];
-    kam_usize i;
-    for (i = 0; i < sizeof(*e); i++)
-        ((kam_u8 *)e)[i] = 0;
-    if (!kam_join(e->path, prefix, name))
+    kam_char16 full[KAM_PATH_CHARS];
+    const kam_char16 *path;
+    const char *label;
+    kam_entry_t *e;
+    if (!kam_join(full, prefix, name) || kam_scan_known(j, full))
         return;
-    e->kind = kind;
+    path = kam_list_path(j->list, full, kam_strlen16(full));
+    label = kam_scan_label(j->list, name);
+    e = path && label ? kam_list_add(j->list, kind) : 0;
+    if (!e)
+        return;
+    e->path = path;
+    e->label = label;
     e->dev = j->dev;
     e->vol = j->vol;
-    for (i = 0; name[i] && i + 1 < KAM_LABEL_CHARS; i++)
-        e->label[i] = (char)(name[i] < 128 ? name[i] : '?');
-    j->count++;
 }
 
 static void kam_walk(kam_scan_job_t *j, kam_file_proto_t *dir,
@@ -146,7 +166,7 @@ static void kam_walk(kam_scan_job_t *j, kam_file_proto_t *dir,
     const kam_char16 *name = (const kam_char16 *)(info + KAM_INFO_NAME_OFF);
     const kam_u64 *attr = (const kam_u64 *)(info + KAM_INFO_ATTR_OFF);
 
-    while (j->count < j->max) {
+    while (j->list->count < KAM_LIST_MAX) {
         kam_usize size = sizeof(kam_scan_info[depth]);
         kam_entry_kind_t kind;
         /* Each read returns one entry; size 0 marks the end. */
@@ -173,16 +193,15 @@ static void kam_scan_vol(kam_boot_services_t *bs, kam_scan_job_t *j) {
     j->vol++;
 }
 
-kam_usize kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
-                       kam_entry_t *out, kam_usize max) {
+void kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
+                  const kam_u8 *own_path, kam_list_t *list) {
     kam_scan_job_t j;
     kam_handle_t *handles = 0;
     kam_usize n = 0;
     kam_usize i;
 
-    j.out = out;
-    j.max = max;
-    j.count = 0;
+    j.list = list;
+    j.own_path = own_path;
     j.vol = 0;
     /* Our own volume first so entry numbers stay stable. */
     j.dev = own_dev;
@@ -191,7 +210,7 @@ kam_usize kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL,
                                           &KAM_GUID_SIMPLE_FS, 0, &n,
                                           &handles)))
-        return j.count;
+        return;
     j.own = 0;
     for (i = 0; i < n; i++) {
         j.dev = handles[i];
@@ -199,5 +218,4 @@ kam_usize kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
             kam_scan_vol(bs, &j);
     }
     bs->free_pool(handles);
-    return j.count;
 }

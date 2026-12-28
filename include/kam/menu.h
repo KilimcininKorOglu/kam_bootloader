@@ -1,10 +1,50 @@
 #ifndef KAM_MENU_H
 #define KAM_MENU_H
 
-/* Menu rules shared by the UEFI and the BIOS path. */
+/* The boot menu, shared by the UEFI and the BIOS path. The caller brings
+ * the screen and the keyboard. */
 
 #include "types.h"
-#include "scan.h"
+#include "entries.h"
+
+/* Keys: ASCII, or one of these. 0 = no key waits. */
+#define KAM_KEY_BACKSPACE 0x08u
+#define KAM_KEY_ENTER 0x0Du
+#define KAM_KEY_ESC 0x1Bu
+#define KAM_KEY_UP 0x101u
+#define KAM_KEY_DOWN 0x102u
+#define KAM_KEY_PGUP 0x103u
+#define KAM_KEY_PGDN 0x104u
+#define KAM_KEY_HOME 0x105u
+#define KAM_KEY_END 0x106u
+
+#define KAM_MENU_FOREVER ~(kam_usize)0 /* no countdown */
+#define KAM_MENU_STAY ~(kam_usize)0    /* nothing chosen yet */
+#define KAM_LINE_MAX 200u              /* wider screens stay empty there */
+
+typedef struct kam_screen {
+    void *ctx;
+    kam_u32 cols;
+    kam_u32 rows;
+    void (*clear)(void *ctx);
+    /* Print a whole row. line has at most KAM_LINE_MAX characters. */
+    void (*print)(void *ctx, kam_u32 row, const kam_char16 *line,
+                  int selected);
+    kam_u32 (*key)(void *ctx);
+    /* Wait a moment. 1 = another second is over. */
+    int (*tick)(void *ctx);
+} kam_screen_t;
+
+typedef struct kam_menu {
+    const kam_list_t *list;
+    kam_usize items[KAM_LIST_MAX]; /* entries of the open menu */
+    kam_usize count;
+    kam_usize sel; /* index in items */
+    kam_usize top; /* first item on the screen */
+    kam_usize height;
+    kam_usize back; /* item of the main menu that opened this one */
+    kam_u32 open;   /* number of the open menu, 0 = main */
+} kam_menu_t;
 
 /* Upper-case ASCII, everything else as it is. */
 static inline kam_char16 kam_fold(kam_char16 c) {
@@ -20,28 +60,22 @@ static inline int kam_path_eq(const kam_char16 *a, const kam_char16 *b) {
     return 0;
 }
 
-static inline const char *kam_kind_name(kam_entry_kind_t kind) {
-    switch (kind) {
-    case KAM_ENTRY_ELF:
-        return " [elf]\n";
-    case KAM_ENTRY_EFI:
-        return " [efi]\n";
-    case KAM_ENTRY_ISO:
-        return " [iso]\n";
-    default:
-        return " [linux]\n";
-    }
-}
+/* Open the main menu with room for height items. */
+void kam_menu_init(kam_menu_t *m, const kam_list_t *list, kam_usize height);
 
-/* Entry index for a menu key, count when the key selects nothing. */
-static inline kam_usize kam_menu_key(kam_char16 c, kam_usize count) {
-    kam_usize sel = count;
-    c = kam_fold(c);
-    if (c >= '1' && c <= '9')
-        sel = (kam_usize)(c - '1');
-    else if (c >= 'A' && c <= 'Z')
-        sel = (kam_usize)(9 + c - 'A');
-    return sel < count ? sel : count;
-}
+/* Handle one key. Returns the entry to start, or KAM_MENU_STAY. */
+kam_usize kam_menu_input(kam_menu_t *m, kam_u32 key);
+
+/* The entry that starts without a key: item def of the main menu, or the
+ * first one. A submenu stands for its first entry. */
+kam_usize kam_menu_default(const kam_list_t *list, kam_usize def);
+
+/* The text of item i, "1) label [elf]". line has KAM_LINE_MAX + 1 units. */
+void kam_menu_text(const kam_menu_t *m, kam_usize i, kam_char16 *line);
+
+/* Show the menu until the user or the countdown decides. list has at least
+ * one entry that is not a submenu. notice: one more line, may be "". */
+kam_usize kam_menu_run(const kam_screen_t *scr, const kam_list_t *list,
+                       kam_usize timeout, kam_usize def, const char *notice);
 
 #endif

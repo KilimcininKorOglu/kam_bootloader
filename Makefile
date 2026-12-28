@@ -14,19 +14,8 @@ CC_BIOS  := $(LLVM)/clang --target=x86_64-unknown-linux-gnu
 BCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector -fno-pic \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -Os -Iinclude -c
-BIOS_HEADERS := include/kam/types.h include/kam/memmap.h \
-                include/kam/bios_addrs.h include/kam/bios_call.h \
-                include/kam/bios_console.h include/kam/cpu.h \
-                include/kam/elf.h include/kam/fat.h include/kam/menu.h \
-                include/kam/password.h include/kam/config.h \
-                include/kam/scan.h include/kam/efi.h include/kam/sha256.h
-KAM_HEADERS := include/kam/efi.h include/kam/types.h include/kam/console.h \
-               include/kam/memmap.h include/kam/elf.h include/kam/raw_serial.h \
-               include/kam/scan.h include/kam/iso.h include/kam/config.h \
-               include/kam/gop.h include/kam/linux.h \
-               include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h \
-               include/kam/acpi.h include/kam/devpath.h include/kam/ramdisk.h \
-               include/kam/menu.h include/kam/password.h include/kam/secure.h
+KAM_HEADERS := $(wildcard include/kam/*.h)
+BIOS_HEADERS := $(KAM_HEADERS)
 KERN_HEADERS := include/kam/types.h include/kam/memmap.h \
                 include/kam/elf.h include/kam/raw_serial.h
 
@@ -36,7 +25,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img usb-img test-bios-config test-bios-bigfile test-bios-pwd test-bios-pwdbad check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -48,6 +37,7 @@ test-all: test-bios unittest complexity check-msvc \
   test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit \
   test-bios-badaddr test-bios-bigmap test-bios-config test-bios-bigfile \
   test-bios-pwd test-bios-pwdbad \
+  test-menu-x64 test-menu-aa64 test-bios-menu test-longcmd-x64 \
   test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
@@ -79,14 +69,10 @@ check-uefi:
 CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
 CL_X64 := $(CLANG_CL) /c /Iinclude --target=x86_64-windows
 CL_AA64 := $(CLANG_CL) /c /Iinclude --target=aarch64-windows
-CL_SRCS_X64 := src/uefi/kam.c src/uefi/scan.c src/uefi/iso.c \
-               src/uefi/config.c src/uefi/gop.c src/uefi/linux.c \
-               src/uefi/sha256.c src/uefi/bootlog.c src/uefi/ramdisk.c \
-               src/uefi/secure.c src/uefi/hello.c \
-               src/uefi/hello2.c src/uefi/hello3.c src/linux/vmlinuz.c \
-               src/bios/stage2_main.c src/bios/disk.c src/bios/fat.c
-CL_SRCS_AA64 := src/uefi/kam.c src/uefi/linux.c src/kernel/kam_kernel.c \
-                src/linux/vmlinuz.c
+CL_SRCS_X64 := $(wildcard src/uefi/*.c src/core/*.c src/bios/*.c) \
+               src/linux/vmlinuz.c
+CL_SRCS_AA64 := $(wildcard src/uefi/*.c src/core/*.c) \
+                src/kernel/kam_kernel.c src/linux/vmlinuz.c
 
 check-msvc:
 	@mkdir -p $(BUILD)
@@ -105,87 +91,25 @@ LD_LLD := $(shell command -v ld.lld 2>/dev/null || echo $(LLVM)/ld.lld)
 uefi-x64: $(BUILD)/BOOTX64.EFI
 uefi-aa64: $(BUILD)/BOOTAA64.EFI
 
-$(BUILD)/kam_x64.o: src/uefi/kam.c $(KAM_HEADERS)
+# src/core is shared with the BIOS path, src/uefi is not.
+$(BUILD)/%_x64.o: src/uefi/%.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/kam.c -o $@
+	$(CC_X64) $(CFLAGS) $< -o $@
 
-$(BUILD)/kam_aa64.o: src/uefi/kam.c $(KAM_HEADERS)
+$(BUILD)/%_aa64.o: src/uefi/%.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/kam.c -o $@
+	$(CC_AA64) $(CFLAGS) $< -o $@
 
-$(BUILD)/scan_x64.o: src/uefi/scan.c $(KAM_HEADERS)
+$(BUILD)/%_x64.o: src/core/%.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/scan.c -o $@
+	$(CC_X64) $(CFLAGS) $< -o $@
 
-$(BUILD)/scan_aa64.o: src/uefi/scan.c $(KAM_HEADERS)
+$(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/scan.c -o $@
+	$(CC_AA64) $(CFLAGS) $< -o $@
 
-$(BUILD)/iso_x64.o: src/uefi/iso.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/iso.c -o $@
-
-$(BUILD)/iso_aa64.o: src/uefi/iso.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/iso.c -o $@
-
-$(BUILD)/config_x64.o: src/uefi/config.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/config.c -o $@
-
-$(BUILD)/config_aa64.o: src/uefi/config.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/config.c -o $@
-
-$(BUILD)/gop_x64.o: src/uefi/gop.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/gop.c -o $@
-
-$(BUILD)/gop_aa64.o: src/uefi/gop.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/gop.c -o $@
-
-$(BUILD)/linux_x64.o: src/uefi/linux.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/linux.c -o $@
-
-$(BUILD)/linux_aa64.o: src/uefi/linux.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/linux.c -o $@
-
-$(BUILD)/sha_x64.o: src/uefi/sha256.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/sha256.c -o $@
-
-$(BUILD)/sha_aa64.o: src/uefi/sha256.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/sha256.c -o $@
-
-$(BUILD)/bootlog_x64.o: src/uefi/bootlog.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/bootlog.c -o $@
-
-$(BUILD)/bootlog_aa64.o: src/uefi/bootlog.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/bootlog.c -o $@
-
-$(BUILD)/ramdisk_x64.o: src/uefi/ramdisk.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/ramdisk.c -o $@
-
-$(BUILD)/ramdisk_aa64.o: src/uefi/ramdisk.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/ramdisk.c -o $@
-
-$(BUILD)/secure_x64.o: src/uefi/secure.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_X64) $(CFLAGS) src/uefi/secure.c -o $@
-
-$(BUILD)/secure_aa64.o: src/uefi/secure.c $(KAM_HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC_AA64) $(CFLAGS) src/uefi/secure.c -o $@
-
-UEFI_MODULES := kam scan iso config gop linux sha bootlog ramdisk secure
+UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
+                config entries menu sha256
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
 
@@ -420,7 +344,8 @@ test-nogop-x64: esp
 	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none -vga none
 	! grep -a -q "GOP " $(BUILD)/test_nogop_x64.log
 
-# --- Scan stress: a full menu (entry 16 = key g), a name longer than 200
+# --- Scan stress: a menu longer than the screen whose last entry only a
+# cursor key reaches (up goes around to the end), a name longer than 200
 # characters next to it, and a default loader on a second disk.
 LONGNAME := $(shell printf 'x%.0s' $$(seq 1 210))
 
@@ -429,14 +354,48 @@ $(BUILD)/esp_full.img: uefi-x64 kernel-x64 hello-x64 $(BUILD)/HELLO3X64.EFI
 	  --extra $(BUILD)/kernel-x64.elf:KAM/$(LONGNAME).txt \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/OLDKERNEL.ELF \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
-	  $$(for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14; do \
+	  $$(for i in $$(seq 10 59); do \
 	    printf -- '--extra $(BUILD)/HELLOX64.EFI:H%s.EFI ' $$i; done) \
 	  --extra $(BUILD)/HELLO3X64.EFI:LAST.EFI
 
 test-fullmenu-x64: $(BUILD)/esp_full.img
-	python3 tools/drive_boot.py $(BUILD)/test_fullmenu_x64.log 40 'KAM-HELLO3' 'g' 20 -- \
+	python3 tools/expect_boot.py $(BUILD)/test_fullmenu_x64.log 60 \
+	  'Booting 1 in' '\u' 'LAST.EFI' '\r' 'KAM-HELLO3' -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_full.img -nographic -net none
+
+# --- Arrow keys, Enter and a submenu. The first entry is a program for
+# UEFI, so only the way through the submenu starts the kernel.
+$(BUILD)/testcfg-menu.ini:
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 5' '[chain]' 'label First' 'path \KAM\HELLO.EFI' \
+	  '[menu]' 'label Older kernels' \
+	  '[kernel]' 'label Kernel in the submenu' 'path \KAM\KERNEL.ELF' \
+	  '[main]' '[chain]' 'label Below' 'path \KAM\HELLO.EFI' > $@
+
+MENU_STEPS := 'Booting 1 in' '\d\r' 'Kernel in the submenu' '\r' 'KAM-KERNEL-OK'
+
+$(BUILD)/esp_menu_x64.img: uefi-x64 kernel-x64 hello-x64 $(BUILD)/testcfg-menu.ini
+	python3 tools/mkesp.py --out $@ --force --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
+	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/HELLOX64.EFI:KAM/HELLO.EFI \
+	  --extra $(BUILD)/testcfg-menu.ini:KAM/KAM.INI
+
+$(BUILD)/esp_menu_aa64.img: uefi-aa64 kernel-aa64 hello-aa64 $(BUILD)/testcfg-menu.ini
+	python3 tools/mkesp.py --out $@ --force --aa64 $(BUILD)/BOOTAA64.EFI --startup-nsh \
+	  --extra $(BUILD)/kernel-aa64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/HELLOAA64.EFI:KAM/HELLO.EFI \
+	  --extra $(BUILD)/testcfg-menu.ini:KAM/KAM.INI
+
+test-menu-x64: $(BUILD)/esp_menu_x64.img
+	python3 tools/expect_boot.py $(BUILD)/test_menu_x64.log 60 $(MENU_STEPS) -- \
+	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_menu_x64.img -nographic -net none
+
+test-menu-aa64: $(BUILD)/esp_menu_aa64.img
+	python3 tools/expect_boot.py $(BUILD)/test_menu_aa64.log 90 $(MENU_STEPS) -- \
+	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_menu_aa64.img -nographic -net none -device ramfb
 
 $(BUILD)/esp_other.img: $(BUILD)/HELLO2X64.EFI
 	python3 tools/mkesp.py --out $@ --force --sectors 16384 --x64 $(BUILD)/HELLO2X64.EFI
@@ -488,8 +447,7 @@ complexity:
 	@echo "complexity: every function is at 10 or below"
 
 # --- Host unit tests (pure logic + image structure, no firmware)
-UNIT_SRCS := tests/unittest.c src/uefi/iso.c src/uefi/config.c \
-             src/uefi/sha256.c src/bios/fat.c
+UNIT_SRCS := tests/unittest.c src/uefi/iso.c $(wildcard src/core/*.c)
 $(BUILD)/unittest: $(UNIT_SRCS) include/kam/*.h
 	cc -I include $(UNIT_SRCS) -o $@ \
 	  -g -fsanitize=address -fno-sanitize-recover=all -Wall -Wextra
@@ -607,6 +565,28 @@ test-linux-aa64: $(BUILD)/esp_linux_aa64.img
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_linux_aa64.img -nographic -net none -device ramfb
 
+# --- A command line of 1500 characters has to arrive whole. One that is
+# longer than a kernel takes is refused.
+longcmd_esp = printf '%s\n' 'timeout 1' '[linux]' 'path \KAM\VMLINUZ' \
+	  'initrd \KAM\INITRD.IMG' \
+	  "cmdline kam-test console=ttyS0 $$(printf 'x%.0s' $$(seq 1 $(1))) kam-last" \
+	  > $(BUILD)/testcfg-long$(1).ini && \
+	python3 tools/mkesp.py --out $(BUILD)/esp_long$(1).img --force \
+	  --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
+	  --extra $(BUILD)/vmlinuz-x64.bin:KAM/VMLINUZ \
+	  --extra $(BUILD)/test_initrd.img:KAM/INITRD.IMG \
+	  --extra $(BUILD)/testcfg-long$(1).ini:KAM/KAM.INI
+longcmd_run = python3 tools/drive_boot.py $(BUILD)/test_long$(1).log 40 $(2) '' 20 -- \
+	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_long$(1).img -nographic -net none
+
+test-longcmd-x64: uefi-x64 $(BUILD)/vmlinuz-x64.bin $(BUILD)/test_initrd.img
+	$(call longcmd_esp,1500)
+	$(call longcmd_run,1500,'KAM-LINUX-OK')
+	$(call longcmd_esp,3000)
+	$(call longcmd_run,3000,'command line is too long')
+	! grep -a -q "KAM-LINUX" $(BUILD)/test_long3000.log
+
 # --- A real distribution kernel. Not in test-all: the files are yours, e.g.
 #   make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 # "Run /init" is printed by the kernel after it unpacked the initrd.
@@ -721,15 +701,14 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 	$(LD_LLD) -T linker/kernel_aa64.ld -o $@ $(BUILD)/kam_kernel_aa64.o
 
 # --- BIOS stage2 chain: trampoline (nasm, fixed 2KB) + C payload (fixed 0x8800)
-# KAM.INI and SHA-256 are the same sources as in the UEFI build.
-BIOS_OBJS := $(BUILD)/stage2_main_bios.o $(BUILD)/disk_bios.o \
-             $(BUILD)/fat_bios.o $(BUILD)/config_bios.o $(BUILD)/sha256_bios.o
+BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk fat config \
+               entries menu sha256)
 
 $(BUILD)/%_bios.o: src/bios/%.c $(BIOS_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_BIOS) $(BCFLAGS) $< -o $@
 
-$(BUILD)/%_bios.o: src/uefi/%.c $(BIOS_HEADERS)
+$(BUILD)/%_bios.o: src/core/%.c $(BIOS_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_BIOS) $(BCFLAGS) $< -o $@
 
@@ -777,6 +756,14 @@ test-bios-config: $(BIOS_PARTS) $(BUILD)/testcfg.ini
 	grep -a -q "1) Test Kernel Entry" $(BUILD)/test_bios_cfg.log
 	grep -a -q "this entry needs UEFI" $(BUILD)/test_bios_cfg.log
 	$(call bios_run,bios_cfg,'KAM-KERNEL-OK',1)
+
+# The same steps as test-menu-x64.
+test-bios-menu: $(BIOS_PARTS) $(BUILD)/testcfg-menu.ini
+	$(call bios_disk,bios_menu,--extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
+	  --extra $(BUILD)/testcfg-menu.ini:KAM/KAM.INI)
+	python3 tools/expect_boot.py $(BUILD)/test_bios_menu.log 40 $(MENU_STEPS) -- \
+	  qemu-system-x86_64 -drive format=raw,file=$(BUILD)/bios_menu.img \
+	  -nographic -net none
 
 # A kernel over 128KB under a long file name.
 test-bios-bigfile: $(BIOS_PARTS) $(BUILD)/kernel-big.elf $(BUILD)/testcfg-big.ini

@@ -9,9 +9,7 @@
 
 #include "efi.h"
 
-#define KAM_LINUX_CMDLINE_MAX 512u
-
-/* cmdline: ASCII, may be empty. initrd: open file or 0. Returns only when
+/* cmdline: ASCII, may be empty, below KAM_CMDLINE_CHARS. initrd: open file or 0. Returns only when
  * the kernel does not take over; everything installed is removed again. */
 kam_status_t kam_linux_start(kam_boot_services_t *bs, kam_handle_t kernel,
                              const char *cmdline, kam_file_proto_t *initrd);

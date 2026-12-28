@@ -93,15 +93,36 @@ static inline void kam_put_u64(kam_u64 v) {
         kam_putc(buf[--i]);
 }
 
-static inline void kam_put_hex(kam_u64 v) {
-    kam_usize i;
-    kam_putc('0');
-    kam_putc('x');
-    for (i = 0; i < 16; i++) {
-        kam_u8 n = (kam_u8)((v >> 60) & 0xF);
-        kam_putc((char)(n < 10 ? '0' + n : 'a' + (n - 10)));
-        v <<= 4;
+static inline void kam_serial_puts(const char *s) {
+    while (*s)
+        kam_serial_putc(*s++);
+}
+
+/* Empty both screens. */
+static inline void kam_cons_clear(void) {
+    kam_serial_puts("\x1b[0m\x1b[2J\x1b[H");
+    kam_vga_clear();
+}
+
+/* Replace a whole row, in reverse colors when selected. The text page has
+ * no Unicode: other characters become '?'. */
+static inline void kam_cons_row(kam_u32 row, const kam_u16 *line,
+                                int selected) {
+    volatile kam_u16 *cell = KAM_VGA_BASE + row * KAM_VGA_COLS;
+    kam_u16 attr = selected ? 0x7000u : 0x0700u;
+    kam_u32 i;
+    kam_serial_puts("\x1b[");
+    kam_serial_putc((char)('0' + (row + 1) / 10));
+    kam_serial_putc((char)('0' + (row + 1) % 10));
+    kam_serial_puts(selected ? ";1H\x1b[7m" : ";1H\x1b[0m");
+    for (i = 0; i < KAM_VGA_COLS && line[i]; i++) {
+        char c = (char)(line[i] < 127 ? line[i] : '?');
+        kam_serial_putc(c);
+        cell[i] = (kam_u16)(attr | (kam_u8)c);
     }
+    for (; i < KAM_VGA_COLS; i++)
+        cell[i] = (kam_u16)(attr | ' ');
+    kam_serial_puts("\x1b[0m\x1b[K");
 }
 
 #endif

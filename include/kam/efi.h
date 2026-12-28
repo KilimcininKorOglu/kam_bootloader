@@ -47,18 +47,37 @@ typedef kam_status_t (*kam_text_out_fn)(
     struct kam_simple_text_out *self, const kam_char16 *str);
 typedef kam_status_t (*kam_text_reset_fn)(
     struct kam_simple_text_out *self, kam_u8 extended);
+typedef kam_status_t (*kam_text_query_fn)(
+    struct kam_simple_text_out *self, kam_usize mode, kam_usize *cols,
+    kam_usize *rows);
+typedef kam_status_t (*kam_text_attr_fn)(
+    struct kam_simple_text_out *self, kam_usize attr);
+typedef kam_status_t (*kam_text_clear_fn)(struct kam_simple_text_out *self);
+typedef kam_status_t (*kam_text_cursor_fn)(
+    struct kam_simple_text_out *self, kam_usize col, kam_usize row);
+typedef kam_status_t (*kam_text_show_fn)(
+    struct kam_simple_text_out *self, kam_u8 visible);
+
+typedef struct kam_text_mode {
+    kam_i32 max_mode;
+    kam_i32 mode;
+    kam_i32 attribute;
+    kam_i32 col;
+    kam_i32 row;
+    kam_u8  cursor;
+} kam_text_mode_t;
 
 typedef struct kam_simple_text_out {
     void             *reset_placeholder; /* Call Reset through the signature below */
     kam_text_out_fn   output_string;
     void             *test_string;
-    void             *query_mode;
+    kam_text_query_fn query_mode;
     void             *set_mode;
-    void             *set_attribute;
-    void             *clear_screen;
-    void             *set_cursor;
-    void             *enable_cursor;
-    void             *mode;
+    kam_text_attr_fn  set_attribute;
+    kam_text_clear_fn clear_screen;
+    kam_text_cursor_fn set_cursor;
+    kam_text_show_fn  enable_cursor;
+    const kam_text_mode_t *mode;
 } kam_simple_text_out_t;
 
 /* Forward: full definition follows below (needed by kam_system_table_t). */

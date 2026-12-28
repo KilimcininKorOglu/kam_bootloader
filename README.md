@@ -24,7 +24,9 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
 - Static `KAM/KAM.INI` config (labels, timeout, default, salted SHA-256
   boot password, per-entry initrd/cmdline) merged with a dynamic
   multi-volume scan (own ESP, other disks, data partitions; dedupe
-  by volume and path). The menu holds 16 entries.
+  by volume and path).
+- The same menu on UEFI and BIOS: arrow keys, scrolling, submenus, up to
+  128 entries, command lines of up to 4095 characters.
 - An in-memory boot log mirrored to ConOut and flushed to
   `KAM/BOOT.LOG`. The password gate logs only outcomes, never secrets.
 
@@ -32,6 +34,7 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
 
 ```
 include/kam/   -> headers (UEFI, BIOS, ELF, ISO, config, crypto)
+src/core/      -> code that UEFI and BIOS share (KAM.INI, menu, FAT)
 src/uefi/      -> UEFI app, both arches from one C source
 src/bios/      -> MBR (512B) + 16-to-64 stage2 trampoline + C payload
 src/kernel/    -> test kernel stub (both arches)
@@ -92,39 +95,41 @@ make run-aa64
 (SeaBIOS/OVMF on x64, EDK2 virt on aa64) and assert serial output;
 `shot_boot` additionally screenshots the display and asserts GOP pixels.
 
-| Target(s)                               | What is covered                                                                                                            |
-|-----------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
-| `test-bios`                             | MBR, stage2 long-mode entry, E820 map, ELF kernel                                                                          |
-| `unittest`                              | Host tests: SHA-256 vectors, ELF prepare/commit, config parsing, ISO probe, plus `mkesp`/`imgcheck`/`isoinfo` image audits |
-| `check-msvc`                            | clang-cl compile check on x64 + aa64 sources                                                                               |
-| `test-x64`, `test-aa64`                 | Default boot reaches the test kernel                                                                                       |
-| `test-chain-x64`, `test-chain-aa64`     | `.EFI` chainload via LoadImage/StartImage                                                                                  |
-| `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito probe                                                                                                  |
-| `test-isoboot-x64`                      | The loader inside an ISO starts from the RAM disk                                                                          |
-| `test-isobig-x64`                       | An ISO larger than the free RAM gets a message                                                                             |
-| `test-config-x64`, `test-config-aa64`   | `KAM.INI` labels, timeout, default entry                                                                                   |
-| `test-win-x64`                          | Windows layout detection                                                                                                   |
-| `test-linux-x64`, `test-linux-aa64`     | Linux entry: command line and initrd reach the kernel                                                                      |
-| `test-gop-x64`, `test-gop-aa64`         | GOP header art, resolution line, pixel asserts                                                                             |
-| `test-cd-bios`, `test-cd-efi`           | El Torito CD boot, BIOS and UEFI                                                                                           |
-| `test-usb-bios`, `test-usb-efi`         | USB stick image boot, BIOS and UEFI                                                                                        |
-| `test-multivol-x64`                     | Boot entries from a second disk                                                                                            |
-| `test-parts-x64`                        | Boot entries from a data partition                                                                                         |
-| `test-pwd-x64`, `test-pwd-aa64`         | Correct password boots                                                                                                     |
-| `test-pwddeny-x64`, `test-pwddeny-aa64` | Wrong password is denied                                                                                                   |
-| `test-pwdbad-x64`                       | A damaged password hash stops the boot                                                                                     |
-| `test-bigfile-x64`                      | Kernel with a long file name and more than 128KB                                                                           |
-| `test-fullmenu-x64`                     | All 16 menu entries, very long names in the scan                                                                           |
-| `test-otherloader-x64`                  | Default loader (`BOOTX64.EFI`) of another disk                                                                             |
-| `test-nogop-x64`                        | Boot without a display adapter                                                                                             |
-| `test-bios-32bit`                       | A CPU without long mode gets a message                                                                                     |
-| `test-bios-badaddr`                     | BIOS refuses kernels below 1MB, above the mapped 1GB or outside RAM                                                        |
-| `test-bios-bigmap`                      | A memory map with too many entries stops the BIOS boot                                                                     |
-| `test-bios-config`, `test-bios-bigfile` | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
-| `test-bios-pwd`, `test-bios-pwdbad`     | BIOS password: right, wrong and broken                                                                                     |
-| `test-noacpi-aa64`                      | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
-| `test-secboot-x64`, `test-secboot-aa64` | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                       |
-| `complexity`                            | No function above cyclomatic complexity 10                                                                                 |
+| Target(s)                                           | What is covered                                                                                                            |
+|-----------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `test-bios`                                         | MBR, stage2 long-mode entry, E820 map, ELF kernel                                                                          |
+| `unittest`                                          | Host tests: SHA-256 vectors, ELF prepare/commit, config parsing, ISO probe, plus `mkesp`/`imgcheck`/`isoinfo` image audits |
+| `check-msvc`                                        | clang-cl compile check on x64 + aa64 sources                                                                               |
+| `test-x64`, `test-aa64`                             | Default boot reaches the test kernel                                                                                       |
+| `test-chain-x64`, `test-chain-aa64`                 | `.EFI` chainload via LoadImage/StartImage                                                                                  |
+| `test-iso-x64`, `test-iso-aa64`                     | ISO9660 + El Torito probe                                                                                                  |
+| `test-isoboot-x64`                                  | The loader inside an ISO starts from the RAM disk                                                                          |
+| `test-isobig-x64`                                   | An ISO larger than the free RAM gets a message                                                                             |
+| `test-config-x64`, `test-config-aa64`               | `KAM.INI` labels, timeout, default entry                                                                                   |
+| `test-win-x64`                                      | Windows layout detection                                                                                                   |
+| `test-linux-x64`, `test-linux-aa64`                 | Linux entry: command line and initrd reach the kernel                                                                      |
+| `test-gop-x64`, `test-gop-aa64`                     | GOP header art, resolution line, pixel asserts                                                                             |
+| `test-cd-bios`, `test-cd-efi`                       | El Torito CD boot, BIOS and UEFI                                                                                           |
+| `test-usb-bios`, `test-usb-efi`                     | USB stick image boot, BIOS and UEFI                                                                                        |
+| `test-multivol-x64`                                 | Boot entries from a second disk                                                                                            |
+| `test-parts-x64`                                    | Boot entries from a data partition                                                                                         |
+| `test-pwd-x64`, `test-pwd-aa64`                     | Correct password boots                                                                                                     |
+| `test-pwddeny-x64`, `test-pwddeny-aa64`             | Wrong password is denied                                                                                                   |
+| `test-pwdbad-x64`                                   | A damaged password hash stops the boot                                                                                     |
+| `test-bigfile-x64`                                  | Kernel with a long file name and more than 128KB                                                                           |
+| `test-fullmenu-x64`                                 | A menu longer than the screen, very long names in the scan                                                                 |
+| `test-menu-x64`, `test-menu-aa64`, `test-bios-menu` | Arrow keys, Enter and a submenu                                                                                            |
+| `test-longcmd-x64`                                  | A long command line arrives whole, one that the kernel would cut is refused                                                |
+| `test-otherloader-x64`                              | Default loader (`BOOTX64.EFI`) of another disk                                                                             |
+| `test-nogop-x64`                                    | Boot without a display adapter                                                                                             |
+| `test-bios-32bit`                                   | A CPU without long mode gets a message                                                                                     |
+| `test-bios-badaddr`                                 | BIOS refuses kernels below 1MB, above the mapped 1GB or outside RAM                                                        |
+| `test-bios-bigmap`                                  | A memory map with too many entries stops the BIOS boot                                                                     |
+| `test-bios-config`, `test-bios-bigfile`             | BIOS menu from `KAM.INI`, kernel over 128KB with a long file name                                                          |
+| `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS password: right, wrong and broken                                                                                     |
+| `test-noacpi-aa64`                                  | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
+| `test-secboot-x64`, `test-secboot-aa64`             | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                       |
+| `complexity`                                        | No function above cyclomatic complexity 10                                                                                 |
 
 Two more targets boot a kernel that you supply. They are not part of
 `test-all`:
@@ -161,7 +166,25 @@ label Test Linux
 path \KAM\VMLINUZ
 initrd \KAM\INITRD.IMG
 cmdline kam-test console=ttyS0
+
+[menu]
+label Older kernels
+
+[linux]
+label Test Linux, previous
+path \KAM\VMLINUZ.OLD
+
+[main]
 ```
+
+- `[menu]` opens a submenu: the entries below it go there, until the next
+  `[menu]` or `[main]`. Entries that KAM finds itself stay in the main
+  menu.
+- `default` counts the lines of the main menu. A submenu stands for its
+  first entry.
+- In the menu, use the arrow keys, Page Up/Down, Home, End and Enter.
+  Esc goes back from a submenu. The key in front of an entry starts it at
+  once. The countdown stops when you move the selection.
 
 Generate the password lines with:
 
@@ -176,7 +199,7 @@ itself is never written anywhere.
 - The password lines work anywhere in the file.
 - A password setting that cannot work (a damaged hash, a misspelled key)
   stops the boot with a message. So does a `KAM.INI` that cannot be read
-  or is larger than 8192 bytes. Repair the file from another system.
+  or is larger than 32768 bytes. Repair the file from another system.
 - The same file works on UEFI and BIOS, with the same password. The BIOS
   path starts `[kernel]` entries only and says so for the others. It
   reads the first FAT16 or FAT32 partition of an MBR disk, or the FAT

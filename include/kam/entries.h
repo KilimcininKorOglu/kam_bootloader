@@ -1,0 +1,63 @@
+#ifndef KAM_ENTRIES_H
+#define KAM_ENTRIES_H
+
+/* The boot entries of every source (KAM.INI, volume scan) in one list.
+ * All text lives in one pool inside the list, so a long command line costs
+ * nothing for the entries that have none. No allocation. */
+
+#include "types.h"
+#include "efi.h" /* kam_char16, kam_handle_t */
+
+#define KAM_LIST_MAX 128u
+#define KAM_LIST_POOL 32768u    /* 16-bit units */
+#define KAM_PATH_CHARS 260u     /* with the terminator, as below */
+#define KAM_LABEL_CHARS 128u
+#define KAM_CMDLINE_CHARS 4096u
+
+typedef enum kam_entry_kind {
+    KAM_ENTRY_ELF,
+    KAM_ENTRY_EFI,
+    KAM_ENTRY_ISO,
+    KAM_ENTRY_LINUX,
+    KAM_ENTRY_MENU /* opens the submenu opens */
+} kam_entry_kind_t;
+
+typedef struct kam_entry {
+    kam_entry_kind_t kind;
+    const kam_char16 *path; /* no pointer is 0: a missing text is "" */
+    const char *label;      /* UTF-8 */
+    const kam_char16 *initrd;
+    const char *cmdline;
+    kam_handle_t dev; /* volume device handle */
+    kam_u32 vol;      /* volume tag for display (0 = ours first) */
+    kam_u32 menu;     /* the menu that shows the entry, 0 = main */
+    kam_u32 opens;
+} kam_entry_t;
+
+typedef struct kam_list {
+    kam_entry_t entries[KAM_LIST_MAX];
+    kam_usize count;
+    kam_usize skipped; /* values and entries that did not fit */
+    kam_usize used;    /* of pool */
+    kam_u16 pool[KAM_LIST_POOL];
+} kam_list_t;
+
+static inline kam_usize kam_strlen16(const kam_char16 *s) {
+    kam_usize n = 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+/* A new entry with empty texts. 0 = the list is full (counted). */
+kam_entry_t *kam_list_add(kam_list_t *l, kam_entry_kind_t kind);
+
+/* Copy n characters into the pool. 0 = no room (counted). */
+const char *kam_list_text(kam_list_t *l, const kam_u8 *s, kam_usize n);
+
+/* The same for a path. '/' becomes '\', and a missing leading '\' is
+ * added. */
+const kam_char16 *kam_list_path(kam_list_t *l, const kam_char16 *s,
+                                kam_usize n);
+
+#endif

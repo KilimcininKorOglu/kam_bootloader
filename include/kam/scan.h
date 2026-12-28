@@ -1,42 +1,23 @@
 #ifndef KAM_SCAN_H
 #define KAM_SCAN_H
 
-/* Volume scan: collect bootable files into a small entry list.
+/* Volume scan: add bootable files to the entry list.
  * Per volume: KERNEL.ELF first, then every other *.EFI for chainloading,
  * then *.ISO probes. */
 
 #include "efi.h"
+#include "entries.h"
 
-#define KAM_SCAN_MAX 16u
 #define KAM_SCAN_DEPTH 4
-#define KAM_PATH_CHARS 96u
-#define KAM_LABEL_CHARS 64u
-#define KAM_CMDLINE_CHARS 512u
-
-typedef enum kam_entry_kind {
-    KAM_ENTRY_ELF,
-    KAM_ENTRY_EFI,
-    KAM_ENTRY_ISO,
-    KAM_ENTRY_LINUX
-} kam_entry_kind_t;
-
-typedef struct kam_entry {
-    kam_entry_kind_t kind;
-    kam_char16 path[KAM_PATH_CHARS];
-    char label[KAM_LABEL_CHARS];
-    kam_char16 initrd[KAM_PATH_CHARS];
-    char cmdline[KAM_CMDLINE_CHARS];
-    kam_handle_t dev; /* volume device handle */
-    kam_u32 vol;      /* volume tag for display (0 = ours first) */
-} kam_entry_t;
 
 /* Open the volume behind a device handle. */
 kam_status_t kam_fs_open_volume(kam_boot_services_t *bs, kam_handle_t dev,
                                 kam_file_proto_t **root_out);
 
-/* Scan every SimpleFileSystem volume into out[] (cap max), own_dev first
- * (vol 0). Returns the entry count. */
-kam_usize kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
-                       kam_entry_t *out, kam_usize max);
+/* Scan every SimpleFileSystem volume, own_dev first (vol 0). Skips files
+ * that the list has already, and own_path: the device path of the running
+ * loader, may be 0. */
+void kam_scan_all(kam_boot_services_t *bs, kam_handle_t own_dev,
+                  const kam_u8 *own_path, kam_list_t *list);
 
 #endif

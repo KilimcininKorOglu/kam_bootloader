@@ -26,6 +26,11 @@
  *   initrd \KAM\INITRD.IMG
  *   cmdline kam-test console=ttyS0
  *
+ *   [menu]         # the entries below it go into a submenu
+ *   label Older kernels
+ *
+ *   [main]         # and from here on into the main menu again
+ *
  * The password lines are valid anywhere in the file. A password setting
  * that cannot work sets pw_error and the caller must not boot: a typing
  * mistake must not open a machine its owner wanted locked.
@@ -36,16 +41,15 @@
  * (dedupe by path). */
 
 #include "types.h"
-#include "scan.h"
+#include "entries.h"
 
+#define KAM_CONFIG_MAX 32768u /* bytes of KAM.INI */
 #define KAM_SALT_CHARS 64u
 
 typedef struct kam_config {
-    kam_entry_t entries[KAM_SCAN_MAX];
-    kam_usize count;
+    kam_list_t list;
     kam_usize timeout;
-    kam_usize def;
-    kam_usize skipped;
+    kam_usize def; /* item of the main menu, from 0 */
     int has_pw;
     int pw_error;
     kam_u8 pw_hash[32];

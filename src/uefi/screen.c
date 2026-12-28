@@ -1,0 +1,102 @@
+/* KAM menu screen on the UEFI text console. */
+
+#include "kam/screen.h"
+
+#define KAM_ATTR_TEXT 0x07u     /* light gray on black */
+#define KAM_ATTR_SELECTED 0x70u /* black on light gray */
+#define KAM_TICK_US 50000u
+#define KAM_TICKS_PER_SECOND 20u
+#define KAM_MIN_COLS 40u
+#define KAM_MIN_ROWS 10u
+
+static kam_u32 kam_ticks;
+
+/* EFI_SIMPLE_TEXT_INPUT scan codes 1..10. Left and right do nothing. */
+static const kam_u16 kam_scan_keys[] = {
+    0,           KAM_KEY_UP,   KAM_KEY_DOWN, 0, 0, KAM_KEY_HOME,
+    KAM_KEY_END, 0,            0,            KAM_KEY_PGUP, KAM_KEY_PGDN};
+
+#define KAM_SCAN_KEYS (sizeof(kam_scan_keys) / sizeof(kam_scan_keys[0]))
+#define KAM_SCAN_ESC 0x17u
+
+static kam_simple_text_out_t *kam_out(void *ctx) {
+    return ((kam_system_table_t *)ctx)->con_out;
+}
+
+static void kam_screen_clear(void *ctx) {
+    kam_simple_text_out_t *out = kam_out(ctx);
+    out->set_attribute(out, KAM_ATTR_TEXT);
+    out->clear_screen(out);
+    if (out->enable_cursor)
+        out->enable_cursor(out, 0);
+}
+
+/* The rest of the row is filled with spaces, except for the last column:
+ * a character there moves the cursor to the next row. */
+static void kam_screen_print(void *ctx, kam_u32 row, const kam_char16 *line,
+                             int selected) {
+    kam_simple_text_out_t *out = kam_out(ctx);
+    kam_char16 full[KAM_LINE_MAX + 1];
+    kam_usize cols = 0, rows = 0, i = 0;
+    out->query_mode(out, (kam_usize)out->mode->mode, &cols, &rows);
+    if (cols > KAM_LINE_MAX)
+        cols = KAM_LINE_MAX;
+    for (; line[i] && i + 1 < cols; i++)
+        full[i] = line[i];
+    for (; i + 1 < cols; i++)
+        full[i] = ' ';
+    full[i] = 0;
+    out->set_cursor(out, 0, row);
+    out->set_attribute(out, selected ? KAM_ATTR_SELECTED : KAM_ATTR_TEXT);
+    out->output_string(out, full);
+}
+
+static kam_u32 kam_screen_key(void *ctx) {
+    kam_text_in_t *in = ((kam_system_table_t *)ctx)->con_in;
+    kam_key_t key;
+    if (in->read_key(in, &key) != KAM_EFI_SUCCESS)
+        return 0;
+    if (key.unicode)
+        return key.unicode;
+    if (key.scan == KAM_SCAN_ESC)
+        return KAM_KEY_ESC;
+    return key.scan < KAM_SCAN_KEYS ? kam_scan_keys[key.scan] : 0;
+}
+
+static int kam_screen_tick(void *ctx) {
+    ((kam_system_table_t *)ctx)->boot->stall(KAM_TICK_US);
+    return ++kam_ticks % KAM_TICKS_PER_SECOND == 0;
+}
+
+static int kam_can_draw(const kam_simple_text_out_t *out) {
+    return out && out->output_string && out->query_mode &&
+           out->set_attribute && out->clear_screen && out->set_cursor &&
+           out->mode && out->mode->mode >= 0;
+}
+
+int kam_screen_open(kam_system_table_t *st, kam_screen_t *scr) {
+    kam_simple_text_out_t *out = st->con_out;
+    kam_usize cols = 0, rows = 0;
+    if (!st->con_in || !st->con_in->read_key || !st->boot->stall ||
+        !kam_can_draw(out) ||
+        KAM_EFI_ERROR(out->query_mode(out, (kam_usize)out->mode->mode, &cols,
+                                      &rows)) ||
+        cols < KAM_MIN_COLS || rows < KAM_MIN_ROWS)
+        return 0;
+    kam_ticks = 0;
+    scr->ctx = st;
+    scr->cols = (kam_u32)cols;
+    scr->rows = (kam_u32)rows;
+    scr->clear = kam_screen_clear;
+    scr->print = kam_screen_print;
+    scr->key = kam_screen_key;
+    scr->tick = kam_screen_tick;
+    return 1;
+}
+
+void kam_screen_close(const kam_screen_t *scr) {
+    kam_simple_text_out_t *out = kam_out(scr->ctx);
+    kam_screen_clear(scr->ctx);
+    if (out->enable_cursor)
+        out->enable_cursor(out, 1);
+}

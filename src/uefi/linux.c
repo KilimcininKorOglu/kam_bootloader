@@ -1,10 +1,11 @@
 /* KAM Linux boot through the kernel's EFI stub. */
 
 #include "kam/linux.h"
+#include "kam/entries.h"
 
 /* EFI_FILE_INFO: 80 bytes + a name of up to 255 characters. */
 static kam_u64 kam_initrd_info[(80 + 256 * 2) / 8];
-static kam_char16 kam_options[KAM_LINUX_CMDLINE_MAX];
+static kam_char16 kam_options[KAM_CMDLINE_CHARS];
 
 /* The protocol comes first: the kernel hands its pointer back to us. */
 typedef struct kam_initrd {
@@ -81,7 +82,7 @@ static kam_status_t kam_set_cmdline(kam_boot_services_t *bs,
     if (KAM_EFI_ERROR(s))
         return s;
     for (; cmdline[n]; n++) {
-        if (n + 1 >= KAM_LINUX_CMDLINE_MAX)
+        if (n + 1 >= KAM_CMDLINE_CHARS)
             return KAM_EFI_UNSUPPORTED;
         kam_options[n] = (kam_char16)(kam_u8)cmdline[n];
     }

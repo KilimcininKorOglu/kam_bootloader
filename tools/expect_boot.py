@@ -3,9 +3,10 @@
 step in the serial output, send its keys, go on with the next step. Each
 step only looks at output that came after the step before.
 Usage: expect_boot.py LOG SECS [TEXT KEYS]... LAST_TEXT -- qemu... [args...]
-SECS is the limit of the whole run. In KEYS, \\r is Enter and \\d is the
-down arrow.
+SECS is the limit of the whole run. In KEYS, \\r is Enter, \\d is the down
+arrow and \\u is the up arrow.
 """
+import re
 import subprocess
 import sys
 import time
@@ -15,9 +16,12 @@ SETTLE = 1.0  # a screen drops keys that arrive while it draws
 KEY_GAP = 0.3
 
 
+KEYS = {"\\r": b"\r", "\\d": b"\x1b[B", "\\u": b"\x1b[A"}
+
+
 def keys_of(text: str) -> List[bytes]:
-    text = text.replace("\\r", "\r").replace("\\d", "\0")
-    return [b"\x1b[B" if c == "\0" else c.encode("ascii") for c in text]
+    parts = re.findall(r"\\.|.", text)
+    return [KEYS.get(p) or p.encode("ascii") for p in parts]
 
 
 def wait_for(proc: 'subprocess.Popen[bytes]', log: str, text: bytes, at: int,

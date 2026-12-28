@@ -22,6 +22,8 @@ typedef struct kam_parser {
     kam_config_t *cfg;
     kam_scope_t scope;
     int salt_seen;
+    kam_u32 menu;  /* where new entries go, 0 = main */
+    kam_u32 menus; /* submenus so far */
 } kam_parser_t;
 
 static int kam_is_space(kam_u8 c) {
@@ -100,17 +102,32 @@ static int kam_copy_text(char *dst, kam_usize cap, kam_text_t t) {
     return 1;
 }
 
-/* ASCII -> CHAR16 path with a leading '\' and '/' fixups. */
-static int kam_copy_path(kam_char16 *dst, kam_text_t t) {
-    kam_usize i, j = 0;
-    if (t.n == 0 || t.n + 2 > KAM_PATH_CHARS)
-        return 0;
-    if (t.p[0] != '\\' && t.p[0] != '/')
-        dst[j++] = '\\';
+/* The texts of an entry. One that does not fit is dropped and counted. */
+static void kam_set_text(kam_list_t *l, const char **dst, kam_usize cap,
+                         kam_text_t t) {
+    const char *s = 0;
+    if (t.n == 0 || t.n >= cap)
+        l->skipped++;
+    else
+        s = kam_list_text(l, t.p, t.n);
+    if (s)
+        *dst = s;
+}
+
+static void kam_set_path(kam_list_t *l, const kam_char16 **dst,
+                         kam_text_t t) {
+    kam_char16 wide[KAM_PATH_CHARS];
+    const kam_char16 *s;
+    kam_usize i;
+    if (t.n == 0 || t.n + 2 > KAM_PATH_CHARS) {
+        l->skipped++;
+        return;
+    }
     for (i = 0; i < t.n; i++)
-        dst[j++] = (kam_char16)(t.p[i] == '/' ? '\\' : t.p[i]);
-    dst[j] = 0;
-    return 1;
+        wide[i] = t.p[i];
+    s = kam_list_path(l, wide, t.n);
+    if (s)
+        *dst = s;
 }
 
 static int kam_hex_val(kam_u8 c) {
@@ -155,30 +172,27 @@ static void kam_global_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
     kam_usize v = 0;
     if (kam_word_eq(key, "timeout")) {
         if (!kam_parse_uint(val, &v))
-            cfg->skipped++;
+            cfg->list.skipped++;
         else
             cfg->timeout = v > KAM_TIMEOUT_MAX ? KAM_TIMEOUT_MAX : v;
     } else if (kam_word_eq(key, "default")) {
         if (!kam_parse_uint(val, &v) || v == 0)
-            cfg->skipped++;
+            cfg->list.skipped++;
         else
             cfg->def = v - 1;
     }
 }
 
-static void kam_entry_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
-    kam_entry_t *e = &cfg->entries[cfg->count - 1];
-    int ok = 1;
+static void kam_entry_key(kam_list_t *l, kam_text_t key, kam_text_t val) {
+    kam_entry_t *e = &l->entries[l->count - 1];
     if (kam_word_eq(key, "label"))
-        ok = kam_copy_text(e->label, KAM_LABEL_CHARS, val);
+        kam_set_text(l, &e->label, KAM_LABEL_CHARS, val);
     else if (kam_word_eq(key, "path"))
-        ok = kam_copy_path(e->path, val);
+        kam_set_path(l, &e->path, val);
     else if (kam_word_eq(key, "initrd"))
-        ok = kam_copy_path(e->initrd, val);
+        kam_set_path(l, &e->initrd, val);
     else if (kam_word_eq(key, "cmdline"))
-        ok = kam_copy_text(e->cmdline, KAM_CMDLINE_CHARS, val);
-    if (!ok)
-        cfg->skipped++;
+        kam_set_text(l, &e->cmdline, KAM_CMDLINE_CHARS, val);
 }
 
 static void kam_clear(void *p, kam_usize n) {
@@ -187,12 +201,14 @@ static void kam_clear(void *p, kam_usize n) {
         ((kam_u8 *)p)[i] = 0;
 }
 
-/* Drop the last entry when it has no path. */
-static void kam_end_entry(kam_config_t *cfg) {
-    if (cfg->count > 0 && cfg->entries[cfg->count - 1].path[0] == 0) {
-        cfg->count--;
-        kam_clear(&cfg->entries[cfg->count], sizeof(kam_entry_t));
-    }
+/* Drop the last entry when it has no path. A submenu needs none. */
+static void kam_end_entry(kam_list_t *l) {
+    const kam_entry_t *e;
+    if (l->count == 0)
+        return;
+    e = &l->entries[l->count - 1];
+    if (e->kind != KAM_ENTRY_MENU && e->path[0] == 0)
+        l->count--;
 }
 
 static int kam_section_kind(kam_text_t name, kam_entry_kind_t *kind) {
@@ -204,29 +220,41 @@ static int kam_section_kind(kam_text_t name, kam_entry_kind_t *kind) {
         *kind = KAM_ENTRY_ISO;
     else if (kam_word_eq(name, "linux"))
         *kind = KAM_ENTRY_LINUX;
+    else if (kam_word_eq(name, "menu"))
+        *kind = KAM_ENTRY_MENU;
     else
         return 0;
     return 1;
 }
 
+/* Add the entry of a section to the menu it belongs to. */
+static void kam_begin_entry(kam_parser_t *ps, kam_entry_kind_t kind) {
+    kam_entry_t *e = kam_list_add(&ps->cfg->list, kind);
+    if (!e)
+        return;
+    ps->scope = KAM_SCOPE_ENTRY;
+    if (kind == KAM_ENTRY_MENU) {
+        e->label = "More";
+        e->opens = ++ps->menus;
+        ps->menu = e->opens;
+    } else {
+        e->menu = ps->menu;
+    }
+}
+
 static void kam_section(kam_parser_t *ps, kam_text_t line) {
-    kam_config_t *cfg = ps->cfg;
     kam_entry_kind_t kind;
     kam_text_t name = {line.p + 1, line.n - 1};
 
-    kam_end_entry(cfg);
+    kam_end_entry(&ps->cfg->list);
     ps->scope = KAM_SCOPE_IGNORED;
     if (name.n == 0 || name.p[name.n - 1] != ']')
         return;
     name.n--;
-    if (!kam_section_kind(name, &kind))
-        return;
-    if (cfg->count >= KAM_SCAN_MAX) {
-        cfg->skipped++;
-        return;
-    }
-    cfg->entries[cfg->count++].kind = kind;
-    ps->scope = KAM_SCOPE_ENTRY;
+    if (kam_word_eq(name, "main"))
+        ps->menu = 0;
+    else if (kam_section_kind(name, &kind))
+        kam_begin_entry(ps, kind);
 }
 
 static void kam_line(kam_parser_t *ps, kam_text_t line) {
@@ -243,7 +271,7 @@ static void kam_line(kam_parser_t *ps, kam_text_t line) {
     else if (ps->scope == KAM_SCOPE_GLOBAL)
         kam_global_key(ps->cfg, key, line);
     else if (ps->scope == KAM_SCOPE_ENTRY)
-        kam_entry_key(ps->cfg, key, line);
+        kam_entry_key(&ps->cfg->list, key, line);
 }
 
 /* A NUL byte means UTF-16 or binary data: no line of it can be trusted,
@@ -259,7 +287,7 @@ static int kam_has_nul(kam_text_t t) {
 
 void kam_config_parse(const kam_u8 *buf, kam_usize size, kam_config_t *cfg) {
     kam_text_t rest = {buf, size};
-    kam_parser_t ps = {cfg, KAM_SCOPE_GLOBAL, 0};
+    kam_parser_t ps = {cfg, KAM_SCOPE_GLOBAL, 0, 0, 0};
 
     kam_clear(cfg, sizeof(*cfg));
     cfg->timeout = KAM_TIMEOUT_DEFAULT;
@@ -280,7 +308,7 @@ void kam_config_parse(const kam_u8 *buf, kam_usize size, kam_config_t *cfg) {
         }
         kam_line(&ps, kam_trim(line));
     }
-    kam_end_entry(cfg);
+    kam_end_entry(&cfg->list);
     if (ps.salt_seen && !cfg->has_pw)
         cfg->pw_error = 1; /* a lock was wanted, but no hash came */
 }

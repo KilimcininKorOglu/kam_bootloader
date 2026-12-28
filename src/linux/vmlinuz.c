@@ -7,6 +7,7 @@
 #include "kam/console.h"
 
 static const char KAM_WANT_CMDLINE[] = "kam-test console=ttyS0";
+static const char KAM_WANT_LAST[] = " kam-last";
 static const char KAM_WANT_INITRD[] = "KAM-INITRD-DATA";
 
 static const kam_initrd_path_t kam_path = KAM_INITRD_PATH_INIT;
@@ -14,16 +15,28 @@ static const kam_initrd_path_t kam_path = KAM_INITRD_PATH_INIT;
 /* shim refuses a .data section without file content (test-secboot-*). */
 __attribute__((used)) static kam_u32 kam_data_content = 1;
 
-static int kam_cmdline_ok(const kam_loaded_image_t *li) {
-    const kam_char16 *s = (const kam_char16 *)li->load_options;
+/* n characters of s are the ASCII text want. */
+static int kam_same(const kam_char16 *s, const char *want, kam_usize n) {
     kam_usize i;
-    if (!s || li->load_options_size != sizeof(KAM_WANT_CMDLINE) * 2)
-        return 0;
-    for (i = 0; i < sizeof(KAM_WANT_CMDLINE); i++) {
-        if (s[i] != (kam_char16)KAM_WANT_CMDLINE[i])
+    for (i = 0; i < n; i++) {
+        if (s[i] != (kam_char16)want[i])
             return 0;
     }
     return 1;
+}
+
+/* The wanted text alone, or with more text that ends in KAM_WANT_LAST. */
+static int kam_cmdline_ok(const kam_loaded_image_t *li) {
+    const kam_char16 *s = (const kam_char16 *)li->load_options;
+    kam_usize n = li->load_options_size / 2; /* with the terminator */
+    if (!s || n < sizeof(KAM_WANT_CMDLINE) ||
+        !kam_same(s, KAM_WANT_CMDLINE, sizeof(KAM_WANT_CMDLINE) - 1))
+        return 0;
+    if (n == sizeof(KAM_WANT_CMDLINE))
+        return s[n - 1] == 0;
+    return n >= sizeof(KAM_WANT_CMDLINE) + sizeof(KAM_WANT_LAST) &&
+           kam_same(s + n - sizeof(KAM_WANT_LAST), KAM_WANT_LAST,
+                    sizeof(KAM_WANT_LAST));
 }
 
 static int kam_initrd_ok(kam_boot_services_t *bs) {

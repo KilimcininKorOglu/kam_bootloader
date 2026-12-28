@@ -13,8 +13,10 @@
 #include "kam/console.h"
 #include "kam/devpath.h"
 #include "kam/fat.h"
+#include "kam/bzimage.h"
 #include "kam/iso.h"
 #include "kam/memmap.h"
+#include "kam/menu.h"
 #include "kam/sha256.h"
 
 static int fails;
@@ -238,15 +240,15 @@ static void test_config(void) {
     static kam_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     kam_config_parse((const kam_u8 *)ini, strlen(ini), &cfg);
-    CHECK(cfg.count == 4);
+    CHECK(cfg.list.count == 4);
     CHECK(cfg.timeout == 1 && cfg.def == 1);
     CHECK(cfg.has_pw == 0 && cfg.pw_error == 1); /* 'v' is no hex digit */
-    CHECK(cfg.entries[0].kind == KAM_ENTRY_ELF);
-    CHECK(cfg.entries[1].kind == KAM_ENTRY_EFI);
-    CHECK(cfg.entries[1].path[0] == (kam_char16)'\\');
-    CHECK(cfg.entries[2].kind == KAM_ENTRY_ISO);
-    CHECK(cfg.entries[3].kind == KAM_ENTRY_LINUX);
-    CHECK(strcmp(cfg.entries[3].cmdline, "ab cd") == 0);
+    CHECK(cfg.list.entries[0].kind == KAM_ENTRY_ELF);
+    CHECK(cfg.list.entries[1].kind == KAM_ENTRY_EFI);
+    CHECK(cfg.list.entries[1].path[0] == (kam_char16)'\\');
+    CHECK(cfg.list.entries[2].kind == KAM_ENTRY_ISO);
+    CHECK(cfg.list.entries[3].kind == KAM_ENTRY_LINUX);
+    CHECK(strcmp(cfg.list.entries[3].cmdline, "ab cd") == 0);
     {
         static const char *ini2 = "password_salt S\n"
                                   "password_hash "
@@ -261,7 +263,7 @@ static void test_config(void) {
     {
         memset(&cfg, 0xAA, sizeof(cfg));
         kam_config_parse((const kam_u8 *)"", 0, &cfg);
-        CHECK(cfg.count == 0 && cfg.timeout == 5 && cfg.has_pw == 0);
+        CHECK(cfg.list.count == 0 && cfg.timeout == 5 && cfg.has_pw == 0);
     }
 }
 
@@ -315,19 +317,198 @@ static void test_config_password(void) {
 
 /* A value that does not fit is dropped and counted, never cut short. */
 static void test_config_limits(void) {
-    static char ini[2048];
-    char big[600];
+    static char ini[16384];
+    static char big[4097]; /* 4096 characters: one more than fits */
+    const kam_list_t *l = &pw_cfg.list;
     memset(big, 'a', sizeof(big) - 1);
-    big[sizeof(big) - 1] = 0;
     snprintf(ini, sizeof(ini),
              "timeout abc\n[bogus]\ntimeout 0\n"
-             "[linux]\npath \\K\ncmdline %s\n[iso]\npath %.95s\n",
-             big, big);
+             "[linux]\npath \\K\ncmdline %s\n"
+             "[linux]\npath \\L\ncmdline %.4095s\n[iso]\npath %.259s\n",
+             big, big, big);
     kam_config_parse((const kam_u8 *)ini, strlen(ini), &pw_cfg);
     CHECK(pw_cfg.timeout == 5); /* neither "abc" nor the [bogus] line */
-    CHECK(pw_cfg.count == 1);
-    CHECK(pw_cfg.entries[0].cmdline[0] == 0);
-    CHECK(pw_cfg.skipped == 3);
+    CHECK(l->count == 2);
+    CHECK(l->entries[0].cmdline[0] == 0);
+    CHECK(strlen(l->entries[1].cmdline) == 4095);
+    CHECK(l->skipped == 3);
+}
+
+/* More entries and more text than the list holds: what is there stays
+ * whole, the rest is counted. */
+static void test_config_full(void) {
+    static char ini[400000];
+    static char big[4001];
+    const kam_list_t *l = &pw_cfg.list;
+    kam_usize n = 0, i;
+    memset(big, 'a', sizeof(big) - 1);
+    for (i = 0; i < 130; i++)
+        n += (kam_usize)snprintf(ini + n, sizeof(ini) - n,
+                                 "[kernel]\npath \\K%d\n", (int)i);
+    kam_config_parse((const kam_u8 *)ini, n, &pw_cfg);
+    CHECK(l->count == 128 && l->skipped == 2);
+    CHECK(l->entries[127].path[2] == '1' && l->entries[127].path[4] == '7');
+
+    for (i = 0, n = 0; i < 40; i++)
+        n += (kam_usize)snprintf(ini + n, sizeof(ini) - n,
+                                 "[linux]\npath \\K\ncmdline %s\n", big);
+    kam_config_parse((const kam_u8 *)ini, n, &pw_cfg);
+    CHECK(l->skipped > 0);
+    CHECK(l->used <= KAM_LIST_POOL);
+    for (i = 0; i < l->count; i++) {
+        kam_usize len = strlen(l->entries[i].cmdline);
+        CHECK(len == 0 || len == 4000);
+    }
+}
+
+/* ---------------- menu ---------------- */
+
+/* A screen of 80x25 that takes its keys from a list. */
+typedef struct fake_screen {
+    char rows[25][KAM_LINE_MAX + 1];
+    int selected; /* row with the selection bar */
+    const kam_u32 *keys;
+    int seconds; /* ticks so far; every tick is a second */
+} fake_screen_t;
+
+static void fake_clear(void *ctx) {
+    fake_screen_t *f = (fake_screen_t *)ctx;
+    memset(f->rows, 0, sizeof(f->rows));
+    f->selected = -1;
+}
+
+static void fake_print(void *ctx, kam_u32 row, const kam_char16 *line,
+                       int selected) {
+    fake_screen_t *f = (fake_screen_t *)ctx;
+    kam_usize i;
+    CHECK(row < 25);
+    CHECK(kam_strlen16(line) <= KAM_LINE_MAX);
+    for (i = 0; line[i]; i++)
+        f->rows[row][i] = (char)(line[i] < 128 ? line[i] : '#');
+    f->rows[row][i] = 0;
+    if (selected)
+        f->selected = (int)row;
+    else if (f->selected == (int)row)
+        f->selected = -1;
+}
+
+static kam_u32 fake_key(void *ctx) {
+    fake_screen_t *f = (fake_screen_t *)ctx;
+    return *f->keys ? *f->keys++ : 0;
+}
+
+static int fake_tick(void *ctx) {
+    ((fake_screen_t *)ctx)->seconds++;
+    return 1;
+}
+
+static fake_screen_t fake;
+
+/* Path of the entry that starts after these keys. */
+static char menu_run(const char *ini, const kam_u32 *keys) {
+    kam_screen_t scr = {&fake,    80,       25,       fake_clear,
+                        fake_print, fake_key, fake_tick};
+    kam_usize sel;
+    kam_config_parse((const kam_u8 *)ini, strlen(ini), &pw_cfg);
+    fake.keys = keys;
+    fake.seconds = 0;
+    sel = kam_menu_run(&scr, &pw_cfg.list, pw_cfg.timeout, pw_cfg.def, "");
+    CHECK(sel < pw_cfg.list.count);
+    return (char)pw_cfg.list.entries[sel].path[1];
+}
+
+#define KEYS(...) ((const kam_u32[]){__VA_ARGS__, 0})
+
+static const char MENU_INI[] = "timeout 3\n"
+                               "[kernel]\npath \\A\n[kernel]\npath \\B\n"
+                               "[menu]\nlabel Old\n"
+                               "[kernel]\npath \\C\n[kernel]\npath \\D\n"
+                               "[menu]\nlabel Empty\n"
+                               "[main]\n[kernel]\npath \\E\n";
+
+static void test_menu_keys(void) {
+    CHECK(menu_run(MENU_INI, KEYS(0)) == 'A'); /* nobody is there */
+    CHECK(fake.seconds == 3);
+    CHECK(menu_run(MENU_INI, KEYS(KAM_KEY_ENTER)) == 'A');
+    CHECK(menu_run(MENU_INI, KEYS(KAM_KEY_DOWN, KAM_KEY_ENTER)) == 'B');
+    CHECK(menu_run(MENU_INI, KEYS(KAM_KEY_UP, KAM_KEY_ENTER)) == 'E');
+    CHECK(menu_run(MENU_INI, KEYS(KAM_KEY_END, KAM_KEY_DOWN,
+                                  KAM_KEY_ENTER)) == 'A');
+    CHECK(menu_run(MENU_INI, KEYS('2')) == 'B'); /* keys of an entry */
+    CHECK(menu_run(MENU_INI, KEYS('9', 'z', '4')) == 'E');
+    /* Into the submenu, and back out of it. */
+    CHECK(menu_run(MENU_INI, KEYS('3', KAM_KEY_DOWN, KAM_KEY_ENTER)) == 'D');
+    CHECK(menu_run(MENU_INI, KEYS('3', '1')) == 'C');
+    CHECK(menu_run(MENU_INI, KEYS('3', KAM_KEY_ESC, KAM_KEY_UP,
+                                  KAM_KEY_ENTER)) == 'B');
+    CHECK(menu_run(MENU_INI, KEYS(KAM_KEY_ESC, KAM_KEY_ENTER)) == 'A');
+}
+
+/* The default may be any item of the main menu, a submenu too. */
+static void test_menu_default(void) {
+    static const char ini[] = "timeout 2\ndefault 2\n[kernel]\npath \\A\n"
+                              "[menu]\n[kernel]\npath \\B\n";
+    CHECK(menu_run(ini, KEYS(0)) == 'B');
+    CHECK(menu_run("default 9\n[kernel]\npath \\A\n", KEYS(0)) == 'A');
+    kam_config_parse((const kam_u8 *)"[menu]\n", 7, &pw_cfg);
+    CHECK(kam_menu_default(&pw_cfg.list, 0) == KAM_MENU_STAY);
+}
+
+/* 60 entries on a screen with room for 19 of them. */
+static void test_menu_scroll(void) {
+    static char ini[4096];
+    kam_menu_t m;
+    kam_usize n = 0, i;
+    for (i = 0; i < 60; i++)
+        n += (kam_usize)snprintf(ini + n, sizeof(ini) - n,
+                                 "[kernel]\nlabel L%d\npath \\%c\n", (int)i,
+                                 (char)('0' + i));
+    CHECK(menu_run(ini, KEYS(KAM_KEY_END, KAM_KEY_ENTER)) == '0' + 59);
+    CHECK(strstr(fake.rows[fake.selected], "L59 [elf]") != 0);
+    CHECK(menu_run(ini, KEYS(KAM_KEY_PGDN, KAM_KEY_PGDN, KAM_KEY_PGUP,
+                             KAM_KEY_ENTER)) == '0' + 19);
+    kam_menu_init(&m, &pw_cfg.list, 19);
+    for (i = 0; i < 200; i++) { /* the bar never leaves the window */
+        CHECK(m.sel == i % 60);
+        CHECK(m.sel >= m.top && m.sel < m.top + m.height);
+        CHECK(kam_menu_input(&m, KAM_KEY_DOWN) == KAM_MENU_STAY);
+    }
+}
+
+/* Labels come from a file: no control character reaches the screen, and
+ * none of them writes past the line. */
+static void test_menu_text(void) {
+    static char ini[1024];
+    kam_char16 line[KAM_LINE_MAX + 1];
+    kam_menu_t m;
+    kam_usize i;
+    CHECK(menu_run("[kernel]\npath \\A\nlabel a\x1b[2Jb\xC3\xBC\xF0\x9F"
+                   "\x98\x80\xE2\x82\n",
+                   KEYS(KAM_KEY_ENTER)) == 'A');
+    CHECK(strcmp(fake.rows[2], "1) a?[2Jb#?? [elf]") == 0);
+    memset(ini, 'w', sizeof(ini) - 1);
+    memcpy(ini, "[kernel]\npath \\A\nlabel ", 23);
+    ini[23 + 127] = '\n';
+    kam_config_parse((const kam_u8 *)ini, 23 + 127, &pw_cfg);
+    kam_menu_init(&m, &pw_cfg.list, 19);
+    kam_menu_text(&m, 0, line);
+    for (i = 0; line[i]; i++) {
+    }
+    CHECK(i == 3 + 127 + 6);
+}
+
+/* Offsets and the version rule from Documentation/arch/x86/boot.rst. */
+static void test_bzimage(void) {
+    kam_u8 head[KAM_BZ_HEAD];
+    memset(head, 0, sizeof(head));
+    head[0x239] = 0x10; /* no magic: the field means nothing */
+    CHECK(kam_bz_cmdline_max(head) == 2047);
+    memcpy(head + 0x202, "HdrS", 4);
+    head[0x206] = 0x05;
+    head[0x207] = 0x02; /* 2.05 has no cmdline_size */
+    CHECK(kam_bz_cmdline_max(head) == 2047);
+    head[0x206] = 0x0F;
+    CHECK(kam_bz_cmdline_max(head) == 0x1000);
 }
 
 typedef struct iso_mem {
@@ -801,6 +982,12 @@ int main(void) {
     test_config();
     test_config_password();
     test_config_limits();
+    test_config_full();
+    test_menu_keys();
+    test_menu_default();
+    test_menu_scroll();
+    test_menu_text();
+    test_bzimage();
     test_iso();
     if (fails == 0)
         printf("unittest: all passed\n");

@@ -28,7 +28,8 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
   satırı) ile dinamik çok birimli taramanın birleşimi (kendi ESP'si,
   diğer diskler, veri bölümleri; birime ve yola göre tekilleştirme).
-  Menü 16 girdi alır.
+- UEFI ve BIOS'ta aynı menü: ok tuşları, kaydırma, alt menüler, en fazla
+  128 girdi ve 4095 karaktere kadar komut satırı.
 - Bellek içi açılış günlüğü ConOut'a yansıtılır ve `KAM/BOOT.LOG`
   dosyasına yazılır. Parola denetimi yalnızca sonucu günlüğe yazar,
   parolanın kendisini asla yazmaz.
@@ -37,6 +38,7 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
 
 ```
 include/kam/   -> başlıklar (UEFI, BIOS, ELF, ISO, yapılandırma, kripto)
+src/core/      -> UEFI ve BIOS'un ortak kodu (KAM.INI, menü, FAT)
 src/uefi/      -> UEFI uygulaması, iki mimari tek C kaynak
 src/bios/      -> MBR (512B) + 16'dan 64 bite stage2 sıçrama kodu + C yükü
 src/kernel/    -> test çekirdeği (iki mimari)
@@ -99,39 +101,41 @@ gerçek firmware'i başlatır (x64'te SeaBIOS/OVMF, aa64'te EDK2 virt) ve
 seri çıktıyı doğrular; `shot_boot` ayrıca ekran görüntüsü alıp GOP
 piksellerini doğrular.
 
-| Hedef(ler)                              | Kapsam                                                                                                                                             |
-|-----------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
-| `test-bios`                             | MBR, stage2 uzun kip girişi, E820 haritası, ELF çekirdek                                                                                           |
-| `unittest`                              | Host testleri: SHA-256 vektörleri, ELF prepare/commit, yapılandırma ayrıştırma, ISO denetimi; ayrıca `mkesp`/`imgcheck`/`isoinfo` imaj denetimleri |
-| `check-msvc`                            | x64 + aa64 kaynakları için clang-cl derleme denetimi                                                                                               |
-| `test-x64`, `test-aa64`                 | Varsayılan açılış test çekirdeğine ulaşır                                                                                                          |
-| `test-chain-x64`, `test-chain-aa64`     | LoadImage/StartImage ile `.EFI` chainload                                                                                                          |
-| `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito denetimi                                                                                                                       |
-| `test-isoboot-x64`                      | ISO içindeki yükleyici RAM diskten başlar                                                                                                          |
-| `test-isobig-x64`                       | Boş RAM'den büyük ISO için mesaj gösterilir                                                                                                        |
-| `test-config-x64`, `test-config-aa64`   | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                |
-| `test-win-x64`                          | Windows yerleşim tespiti                                                                                                                           |
-| `test-linux-x64`, `test-linux-aa64`     | Linux girişi: komut satırı ve initrd çekirdeğe ulaşır                                                                                              |
-| `test-gop-x64`, `test-gop-aa64`         | GOP başlık resmi, çözünürlük satırı, piksel doğrulama                                                                                              |
-| `test-cd-bios`, `test-cd-efi`           | El Torito CD açılışı, BIOS ve UEFI                                                                                                                 |
-| `test-usb-bios`, `test-usb-efi`         | USB bellek imajı açılışı, BIOS ve UEFI                                                                                                             |
-| `test-multivol-x64`                     | İkinci diskten açılış girdileri                                                                                                                    |
-| `test-parts-x64`                        | Veri bölümünden açılış girdileri                                                                                                                   |
-| `test-pwd-x64`, `test-pwd-aa64`         | Doğru parola açılır                                                                                                                                |
-| `test-pwddeny-x64`, `test-pwddeny-aa64` | Yanlış parola reddedilir                                                                                                                           |
-| `test-pwdbad-x64`                       | Bozuk parola özeti açılışı durdurur                                                                                                                |
-| `test-bigfile-x64`                      | Uzun adlı ve 128KB'den büyük çekirdek dosyası                                                                                                      |
-| `test-fullmenu-x64`                     | 16 menü girdisinin tamamı, taramada çok uzun dosya adları                                                                                          |
-| `test-otherloader-x64`                  | Başka bir diskin varsayılan yükleyicisi (`BOOTX64.EFI`)                                                                                            |
-| `test-nogop-x64`                        | Ekran kartı olmadan açılış                                                                                                                         |
-| `test-bios-32bit`                       | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
-| `test-bios-badaddr`                     | BIOS; 1MB altına, eşlenen 1GB'ın üstüne veya RAM dışına yerleşen çekirdeği reddeder                                                                |
-| `test-bios-bigmap`                      | Çok fazla girdisi olan bellek haritası BIOS açılışını durdurur                                                                                     |
-| `test-bios-config`, `test-bios-bigfile` | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
-| `test-bios-pwd`, `test-bios-pwdbad`     | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
-| `test-noacpi-aa64`                      | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
-| `test-secboot-x64`, `test-secboot-aa64` | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                      |
-| `complexity`                            | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
+| Hedef(ler)                                          | Kapsam                                                                                                                                             |
+|-----------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| `test-bios`                                         | MBR, stage2 uzun kip girişi, E820 haritası, ELF çekirdek                                                                                           |
+| `unittest`                                          | Host testleri: SHA-256 vektörleri, ELF prepare/commit, yapılandırma ayrıştırma, ISO denetimi; ayrıca `mkesp`/`imgcheck`/`isoinfo` imaj denetimleri |
+| `check-msvc`                                        | x64 + aa64 kaynakları için clang-cl derleme denetimi                                                                                               |
+| `test-x64`, `test-aa64`                             | Varsayılan açılış test çekirdeğine ulaşır                                                                                                          |
+| `test-chain-x64`, `test-chain-aa64`                 | LoadImage/StartImage ile `.EFI` chainload                                                                                                          |
+| `test-iso-x64`, `test-iso-aa64`                     | ISO9660 + El Torito denetimi                                                                                                                       |
+| `test-isoboot-x64`                                  | ISO içindeki yükleyici RAM diskten başlar                                                                                                          |
+| `test-isobig-x64`                                   | Boş RAM'den büyük ISO için mesaj gösterilir                                                                                                        |
+| `test-config-x64`, `test-config-aa64`               | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                |
+| `test-win-x64`                                      | Windows yerleşim tespiti                                                                                                                           |
+| `test-linux-x64`, `test-linux-aa64`                 | Linux girişi: komut satırı ve initrd çekirdeğe ulaşır                                                                                              |
+| `test-gop-x64`, `test-gop-aa64`                     | GOP başlık resmi, çözünürlük satırı, piksel doğrulama                                                                                              |
+| `test-cd-bios`, `test-cd-efi`                       | El Torito CD açılışı, BIOS ve UEFI                                                                                                                 |
+| `test-usb-bios`, `test-usb-efi`                     | USB bellek imajı açılışı, BIOS ve UEFI                                                                                                             |
+| `test-multivol-x64`                                 | İkinci diskten açılış girdileri                                                                                                                    |
+| `test-parts-x64`                                    | Veri bölümünden açılış girdileri                                                                                                                   |
+| `test-pwd-x64`, `test-pwd-aa64`                     | Doğru parola açılır                                                                                                                                |
+| `test-pwddeny-x64`, `test-pwddeny-aa64`             | Yanlış parola reddedilir                                                                                                                           |
+| `test-pwdbad-x64`                                   | Bozuk parola özeti açılışı durdurur                                                                                                                |
+| `test-bigfile-x64`                                  | Uzun adlı ve 128KB'den büyük çekirdek dosyası                                                                                                      |
+| `test-fullmenu-x64`                                 | Ekrana sığmayan menü, taramada çok uzun dosya adları                                                                                               |
+| `test-menu-x64`, `test-menu-aa64`, `test-bios-menu` | Ok tuşları, Enter ve alt menü                                                                                                                      |
+| `test-longcmd-x64`                                  | Uzun komut satırı eksiksiz ulaşır, çekirdeğin keseceği satır reddedilir                                                                            |
+| `test-otherloader-x64`                              | Başka bir diskin varsayılan yükleyicisi (`BOOTX64.EFI`)                                                                                            |
+| `test-nogop-x64`                                    | Ekran kartı olmadan açılış                                                                                                                         |
+| `test-bios-32bit`                                   | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
+| `test-bios-badaddr`                                 | BIOS; 1MB altına, eşlenen 1GB'ın üstüne veya RAM dışına yerleşen çekirdeği reddeder                                                                |
+| `test-bios-bigmap`                                  | Çok fazla girdisi olan bellek haritası BIOS açılışını durdurur                                                                                     |
+| `test-bios-config`, `test-bios-bigfile`             | `KAM.INI` dosyasından BIOS menüsü, uzun adlı ve 128KB'tan büyük çekirdek                                                                           |
+| `test-bios-pwd`, `test-bios-pwdbad`                 | BIOS parolası: doğru, yanlış ve bozuk                                                                                                              |
+| `test-noacpi-aa64`                                  | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
+| `test-secboot-x64`, `test-secboot-aa64`             | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                      |
+| `complexity`                                        | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
 `test-all` içinde değildir:
@@ -169,7 +173,25 @@ label Test Linux
 path \KAM\VMLINUZ
 initrd \KAM\INITRD.IMG
 cmdline kam-test console=ttyS0
+
+[menu]
+label Eski çekirdekler
+
+[linux]
+label Test Linux, önceki
+path \KAM\VMLINUZ.OLD
+
+[main]
 ```
+
+- `[menu]` bir alt menü açar: altındaki girdiler, sonraki `[menu]` veya
+  `[main]` satırına kadar oraya girer. KAM'ın kendi bulduğu girdiler ana
+  menüde kalır.
+- `default` ana menünün satırlarını sayar. Alt menü yazılırsa onun ilk
+  girdisi başlar.
+- Menüde ok tuşlarını, Page Up/Down, Home, End ve Enter tuşlarını
+  kullanın. Esc alt menüden geri döner. Girdinin önündeki tuş o girdiyi
+  hemen başlatır. Seçimi hareket ettirince geri sayım durur.
 
 Parola satırlarını şununla üretin:
 
@@ -183,7 +205,7 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
 
 - Parola satırları dosyanın her yerinde geçerlidir.
 - Çalışamayacak bir parola ayarı (bozuk özet, yanlış yazılmış anahtar)
-  açılışı bir mesajla durdurur. Okunamayan veya 8192 bayttan büyük bir
+  açılışı bir mesajla durdurur. Okunamayan veya 32768 bayttan büyük bir
   `KAM.INI` de açılışı durdurur. Dosyayı başka bir sistemden düzeltin.
 - Aynı dosya UEFI ve BIOS'ta aynı parolayla çalışır. BIOS yolu yalnızca
   `[kernel]` girdilerini başlatır, diğerleri için mesaj gösterir. MBR

@@ -21,6 +21,8 @@
 #include "kam/devpath.h"
 #include "kam/ramdisk.h"
 #include "kam/secure.h"
+#include "kam/screen.h"
+#include "kam/bzimage.h"
 
 #if defined(__x86_64__)
 #define KAM_ARCH_NAME "x86_64 UEFI"
@@ -33,12 +35,10 @@
 #define KAM_MAP_REQ_MAX (1u << 20) /* 1MB sanity cap on map bytes */
 #define KAM_MAP_SPARE 8192u        /* map growth between read and exit */
 #define KAM_FILE_MAX (1u << 30)    /* 1GB sanity cap on file size */
-#define KAM_CONFIG_MAX 8192u
 
 static kam_memmap_t kam_map;
 /* EFI_FILE_INFO: 80 bytes + a name of up to 255 characters. */
 static kam_u64 kam_info_buf[(80 + 256 * 2) / 8];
-static kam_entry_t kam_scanout[KAM_SCAN_MAX];
 static kam_config_t kam_cfg;
 
 /* What every boot path needs from efi_main. */
@@ -57,13 +57,6 @@ static const kam_char16 KAM_INI_PATH[] = {
 
 /* ---------------- helpers ---------------- */
 
-static kam_usize kam_strlen16(const kam_char16 *s) {
-    kam_usize n = 0;
-    while (s[n])
-        n++;
-    return n;
-}
-
 static void kam_log_char(char c) {
     char tmp[2] = {c, 0};
     kam_log(tmp);
@@ -81,58 +74,27 @@ static void kam_free(kam_boot_services_t *bs, void *p) {
 
 /* ---------------- menu ---------------- */
 
-static void kam_menu_print(kam_usize count) {
-    kam_usize i;
-    for (i = 0; i < count; i++) {
-        kam_log_u64(i + 1);
-        kam_log(") [hd");
-        kam_log_u64(kam_cfg.entries[i].vol);
-        kam_log("] ");
-        kam_log(kam_cfg.entries[i].label);
-        kam_log(kam_kind_name(kam_cfg.entries[i].kind));
-    }
-}
-
-/* Poll the keyboard for timeout seconds. Returns the default at the end. */
-static kam_usize kam_menu_wait(kam_system_table_t *st, kam_usize count,
-                               kam_usize timeout, kam_usize def) {
-    kam_usize polls = timeout * 10;
-    for (; polls > 0; polls--) {
-        kam_key_t key;
-        if (st->con_in->read_key(st->con_in, &key) == KAM_EFI_SUCCESS) {
-            kam_usize sel = kam_menu_key(key.unicode, count);
-            if (sel < count)
-                return sel;
-        }
-        st->boot->stall(100000);
-    }
-    return def;
-}
-
 static int kam_has_input(const kam_system_table_t *st) {
     return st->con_in && st->con_in->read_key && st->boot->stall;
 }
 
-/* Menu over entries. Timeout boots def. Returns chosen index. */
-static kam_usize kam_menu(kam_system_table_t *st, kam_usize count,
-                          kam_usize timeout, kam_usize def) {
-    kam_menu_print(count);
-    if (def >= count)
-        def = 0;
-    if (timeout == 0) {
+/* Returns the chosen entry, or the default one when nobody can choose. */
+static kam_usize kam_menu(kam_system_table_t *st) {
+    kam_usize sel = kam_menu_default(&kam_cfg.list, kam_cfg.def);
+    kam_screen_t scr;
+    if (kam_cfg.timeout == 0) {
         kam_log("Booting default now.\n");
-        return def;
+    } else if (!kam_screen_open(st, &scr)) {
+        kam_log("KAM: no console for a menu, booting default.\n");
+    } else {
+        sel = kam_menu_run(&scr, &kam_cfg.list, kam_cfg.timeout, kam_cfg.def,
+                           "");
+        kam_screen_close(&scr);
     }
-    if (!kam_has_input(st)) {
-        kam_log("No input services, booting default.\n");
-        return def;
-    }
-    kam_log("Booting ");
-    kam_log_u64(def + 1);
-    kam_log(" in ");
-    kam_log_u64(timeout);
-    kam_log(count > 9 ? "s, press 1-9,a-g.\n" : "s, press 1-9.\n");
-    return kam_menu_wait(st, count, timeout, def);
+    kam_log("KAM: selected ");
+    kam_log(kam_cfg.list.entries[sel].label);
+    kam_log("\n");
+    return sel;
 }
 
 /* ---------------- memory map ---------------- */
@@ -652,6 +614,24 @@ static kam_status_t kam_load_linux(kam_ctx_t *c, const kam_entry_t *e,
     return s;
 }
 
+/* The kernel cuts a longer command line, and the lost end may be the part
+ * that matters. A file that cannot be read fails in LoadImage. */
+static int kam_cmdline_fits(kam_ctx_t *c, const kam_entry_t *e) {
+    static kam_u8 head[KAM_BZ_HEAD];
+    kam_file_proto_t *f = 0;
+    kam_usize got = sizeof(head), n = 0;
+    kam_status_t s = c->root->open(c->root, &f, e->path,
+                                   KAM_EFI_FILE_MODE_READ, 0);
+    if (KAM_EFI_ERROR(s))
+        return 1;
+    s = f->read(f, &got, head);
+    f->close(f);
+    while (e->cmdline[n])
+        n++;
+    return KAM_EFI_ERROR(s) || got != sizeof(head) ||
+           n <= kam_bz_cmdline_max(head);
+}
+
 static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
     kam_file_proto_t *initrd = 0;
     kam_handle_t kernel = 0;
@@ -660,6 +640,10 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
     kam_log("KAM: starting Linux ");
     kam_log_path(e->path);
     kam_log("\n");
+    if (!kam_cmdline_fits(c, e)) {
+        kam_log("KAM: the command line is too long for this kernel\n");
+        return KAM_EFI_UNSUPPORTED;
+    }
     if (e->initrd[0])
         s = c->root->open(c->root, &initrd, e->initrd, KAM_EFI_FILE_MODE_READ,
                           0);
@@ -751,53 +735,23 @@ static void kam_load_config(kam_ctx_t *c) {
         kam_halt("KAM: config unusable\n");
     }
     if (size > KAM_CONFIG_MAX)
-        kam_halt("KAM: KAM.INI is larger than 8192 bytes\n");
+        kam_halt("KAM: KAM.INI is larger than 32768 bytes\n");
     kam_config_parse(buf, size, &kam_cfg);
     if (kam_cfg.pw_error)
         kam_halt("KAM: password setting is broken\n");
     kam_log("KAM: config entries: ");
-    kam_log_u64(kam_cfg.count);
+    kam_log_u64(kam_cfg.list.count);
     kam_log(", values ignored: ");
-    kam_log_u64(kam_cfg.skipped);
+    kam_log_u64(kam_cfg.list.skipped);
     kam_log("\n");
 }
 
-/* Volumes compare by device handle; the numeric vol tag is
- * scan-order-dependent and only for display. */
-static int kam_is_listed(const kam_entry_t *e) {
-    kam_usize i;
-    for (i = 0; i < kam_cfg.count; i++) {
-        if (kam_cfg.entries[i].dev == e->dev &&
-            kam_path_eq(kam_cfg.entries[i].path, e->path))
-            return 1;
-    }
-    return 0;
-}
-
-/* This program under another name: shim starts it as GRUBX64.EFI. */
-static int kam_is_self(const kam_ctx_t *c, const kam_entry_t *e) {
-    return c->our_path && e->dev == c->our_dev &&
-           kam_devpath_names(c->our_path, e->path);
-}
-
-/* Byte loop: a struct assignment would call memcpy (freestanding). */
-static void kam_copy_entry(kam_entry_t *dst, const kam_entry_t *src) {
-    kam_usize i;
-    for (i = 0; i < sizeof(*dst); i++)
-        ((kam_u8 *)dst)[i] = ((const kam_u8 *)src)[i];
-}
-
-/* Append scanned files that the config does not list already. */
+/* Append the files on every volume that the config does not list. */
 static void kam_merge_scan(kam_ctx_t *c) {
-    kam_usize n = kam_scan_all(c->bs, c->our_dev, kam_scanout, KAM_SCAN_MAX);
     kam_usize i;
-    for (i = 0; i < kam_cfg.count; i++)
-        kam_cfg.entries[i].dev = c->our_dev; /* the config has no volumes */
-    for (i = 0; i < n && kam_cfg.count < KAM_SCAN_MAX; i++) {
-        if (!kam_is_listed(&kam_scanout[i]) && !kam_is_self(c, &kam_scanout[i]))
-            kam_copy_entry(&kam_cfg.entries[kam_cfg.count++],
-                           &kam_scanout[i]);
-    }
+    for (i = 0; i < kam_cfg.list.count; i++) /* the config has no volumes */
+        kam_cfg.list.entries[i].dev = c->our_dev;
+    kam_scan_all(c->bs, c->our_dev, c->our_path, &kam_cfg.list);
 }
 
 static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
@@ -864,11 +818,11 @@ kam_status_t efi_main(kam_handle_t image, kam_system_table_t *st) {
     kam_win_probe(c.root);
     kam_load_config(&c);
     kam_merge_scan(&c);
-    if (kam_cfg.count == 0) {
+    if (kam_menu_default(&kam_cfg.list, 0) == KAM_MENU_STAY) {
         kam_log("KAM: nothing bootable found\n");
         return KAM_EFI_NOT_FOUND;
     }
-    sel = kam_menu(st, kam_cfg.count, kam_cfg.timeout, kam_cfg.def);
+    sel = kam_menu(st);
     kam_password_gate(st);
-    return kam_boot_entry(&c, &kam_cfg.entries[sel]);
+    return kam_boot_entry(&c, &kam_cfg.list.entries[sel]);
 }
