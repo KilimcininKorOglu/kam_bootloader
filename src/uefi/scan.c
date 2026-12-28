@@ -83,7 +83,8 @@ static int kam_join(kam_char16 *dst, const kam_char16 *prefix,
 /* Which kind the current pass wants this file as. 0 = skip it. */
 static int kam_scan_wants(const kam_scan_job_t *j, const kam_char16 *name,
                           kam_entry_kind_t *kind) {
-    int kernel = kam_tail_eq(name, "KERNEL.ELF");
+    /* The whole name: OLDKERNEL.ELF must not become the default entry. */
+    int kernel = kam_strlen16(name) == 10 && kam_tail_eq(name, "KERNEL.ELF");
     int efi = kam_tail_eq(name, ".EFI");
     /* On our own volume the default loader is this program. On another
      * one it starts that system. */

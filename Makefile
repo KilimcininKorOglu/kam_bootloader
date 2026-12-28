@@ -348,6 +348,7 @@ LONGNAME := $(shell printf 'x%.0s' $$(seq 1 210))
 $(BUILD)/esp_full.img: uefi-x64 kernel-x64 hello-x64 $(BUILD)/HELLO3X64.EFI
 	python3 tools/mkesp.py --out $@ --force --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/$(LONGNAME).txt \
+	  --extra $(BUILD)/kernel-x64.elf:KAM/OLDKERNEL.ELF \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
 	  $$(for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14; do \
 	    printf -- '--extra $(BUILD)/HELLOX64.EFI:H%s.EFI ' $$i; done) \
