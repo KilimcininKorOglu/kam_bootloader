@@ -174,6 +174,54 @@ make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 ```
 
+## Linux sistemine kurulum
+
+Sisteminize uygun paketi sürüm sayfasından indirin veya `make packages` ile
+derleyin (`rpmbuild` gerekir).
+
+```sh
+sudo apt install ./kam-bootloader_*_all.deb      # Debian, Ubuntu
+sudo dnf install ./kam-bootloader-*.noarch.rpm   # Fedora
+sudo tar -C / --no-same-owner -xzf kam-bootloader-*.tar.gz  # diğerleri
+```
+
+Paketi kurmak bilgisayarın açılışını değiştirmez. Açılışı bu komut değiştirir:
+
+```sh
+sudo kam-install install
+```
+
+- `kam-install status`, bilgisayarı neyin başlattığını gösterir.
+  `sudo kam-install uninstall`, açılışı önceki önyükleyiciye geri verir.
+  Paketi kaldırmak da aynı işi yapar.
+- Yeni çekirdekler menüye kendiliğinden gelir. Debian ve Ubuntu'da bir hook,
+  `/boot` içindeki her çekirdek için bir girdi yazar. Seçenekler
+  `/etc/kernel/cmdline` dosyasından alınır. `kam-install install` bu dosyayı
+  çalışan sistemin seçenekleriyle doldurur. Dosyayı değiştirdikten sonra
+  `sudo kam-install entries` çalıştırın.
+- `/boot`, düz bir ext2, ext3, ext4 veya FAT bölümünde olmalıdır. LVM,
+  şifreleme, XFS ve btrfs reddedilir, bu durumda hiçbir şey değişmez.
+- UEFI: KAM kendi `EFI/KAM` dizinine kurulur ve ilk açılış kaydı olur. Diğer
+  açılış kayıtları kalır, onları firmware'in açılış menüsünden
+  başlatabilirsiniz.
+- Secure Boot açık UEFI: `kam-install` bu bilgisayar için bir anahtar üretir
+  ve KAM'ı onunla imzalar. Sizden bir parola ister. Bilgisayarı yeniden
+  başlatın, sırayla Enroll MOK, Continue ve Yes seçin, parolayı yazın.
+  Ardından `sudo kam-install install` komutunu yeniden çalıştırın. O zamana
+  kadar bilgisayar eskisi gibi açılır. Anahtar `/var/lib/kam` içinde kalır ve
+  onu yalnızca root okuyabilir. root yetkisi olan herkes bu anahtarla program
+  imzalayabilir.
+- BIOS: KAM, ilk bölümden önceki boş sektörlere veya GPT diskteki BIOS
+  önyükleme bölümüne yazılır. Oradaki önyükleyicinin sektörleri değişmez.
+  Yeterli yer yoksa hiçbir şey yazılmaz.
+- BIOS'lu bilgisayar artık açılmıyorsa: USB bellekten bir Linux başlatın, kök
+  bölümü `/mnt` dizinine bağlayın ve eski açılış kodunu geri yazın. Buradaki
+  `sda`, sistemin diskidir:
+
+  ```sh
+  sudo dd if=/mnt/var/lib/kam/mbr.before of=/dev/sda bs=440 count=1
+  ```
+
 ## Yapılandırma (`KAM/KAM.INI`)
 
 Satır tabanlıdır, bellek ayırmaz; bilinmeyen bölümler ve anahtarlar
@@ -339,6 +387,7 @@ bilgisayara bir kez tanıtırsınız.
   veya etikete sahip birimden alır.
 - `tools/mkstage2.py`: BIOS yükleyicisinin parçalarını birleştirir ve ana
   programın sağlama değerini yazar.
+- `tools/mkpkg.py`: `.deb` paketi ve diğer sistemler için arşiv.
 - `tools/addpart.py`: bir dosya sistemi imajını MBR disk imajına sonraki
   bölüm olarak ekler.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:
@@ -349,7 +398,7 @@ bilgisayara bir kez tanıtırsınız.
 
 `.github/workflows/ci.yaml`, yukarıdaki Linux bağımlılıklarını kurar ve
 her push ve pull request'te `ubuntu-latest` üzerinde `make test-all`
-çalıştırır.
+çalıştırır. İkinci bir iş paketleri derler ve `.deb` paketini kurar.
 
 ## Lisans
 

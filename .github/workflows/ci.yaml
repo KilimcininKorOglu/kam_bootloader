@@ -30,3 +30,25 @@ jobs:
           AA64_FW=$(ls /usr/share/AAVMF/AAVMF_CODE.fd)
           make test-all LLVM=/usr/bin \
             QEMU_X64_FW="$X64_FW" QEMU_AA64_FW="$AA64_FW"
+
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm llvm clang lld rpm
+
+      - name: Build the packages
+        run: make packages VERSION=0.0.1 LLVM=/usr/bin
+
+      - name: Install and remove the deb
+        run: |
+          sudo apt-get install -y ./build/packages/kam-bootloader_0.0.1_all.deb
+          sudo kam-install status
+          sudo dpkg --purge kam-bootloader
+          test ! -e /usr/lib/kam
+          rpm -qlp build/packages/kam-bootloader-0.0.1.noarch.rpm

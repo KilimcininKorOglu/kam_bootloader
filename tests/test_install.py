@@ -6,7 +6,8 @@ IMAGE is a raw Debian 13 cloud image for amd64 (debian-13-genericcloud), it
 is never changed. PACKAGES is a directory with the .deb files of efibootmgr,
 libefiboot1t64, libefivar1t64 and sbsigntool.
 Usage: test_install.py --image IMAGE --packages DIR --build build
-           --firmware CODE.fd --vars VARS.fd --e2fsprogs DIR [CASE...]
+           --kam KAM.deb --firmware CODE.fd --vars VARS.fd
+           --e2fsprogs DIR [CASE...]
 Cases: bios uefi refuse secboot (needs build/shim). They run side by side.
 """
 import argparse
@@ -23,7 +24,6 @@ from typing import Callable, Dict, List, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..', 'tools')
-INSTALL = os.path.join(HERE, '..', 'install')
 SECTOR = 512
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')  # x86-64
 OPTIONS = 'ro console=ttyS0 cloud-init=disabled'
@@ -37,12 +37,7 @@ SETUP = r'''
 mount -o remount,rw /
 mount /boot/efi
 dpkg -i /run/job/packages/*.deb
-mkdir -p /usr/lib/kam /etc/initramfs/post-update.d
-cp /run/job/kam/* /usr/lib/kam/
-ln -s /usr/lib/kam/kam-install /usr/sbin/kam-install
-for d in kernel/postinst.d kernel/postrm.d initramfs/post-update.d; do
-    cp /run/job/kam/kernel-hook /etc/$d/zz-kam
-done
+[ ! -e /boot/loader/entries ]
 systemctl mask -q ssh ssh.socket e2scrub_reap unattended-upgrades
 cat > /usr/local/sbin/kam-job <<'END'
 #!/bin/sh
@@ -83,8 +78,13 @@ rm /boot/vmlinuz-6.99.0-test /boot/initrd.img-6.99.0-test
 [ "$(ls /boot/loader/entries | wc -l)" = 1 ]
 '''
 
+BY_HAND = 'kam-install uninstall\n'
+BY_PACKAGE = r'''
+dpkg -r kam-bootloader
+[ ! -e /usr/lib/kam ]
+dpkg -i /run/job/packages/kam-bootloader_*.deb
+'''
 UNINSTALL = r'''
-kam-install uninstall
 kam-install status | grep 'not installed'
 dd if=/dev/vda bs=512 count=8191 of=/root/now
 cmp /root/now /root/start
@@ -169,6 +169,7 @@ kam-install status | grep waiting
 '''
 KEY_KNOWN = r'''
 kam-install install
+dpkg -i /run/job/packages/kam-bootloader_*.deb
 kam-install status | grep 'KAM is the first boot entry'
 kam-install update
 '''
@@ -268,9 +269,9 @@ class Machine:
         os.mkdir(tree)
         with open(os.path.join(tree, 'job.sh'), 'w', encoding='ascii') as f:
             f.write(FAILS + script)
-        if direct:
-            shutil.copytree(self.a.packages, os.path.join(tree, 'packages'))
-            shutil.copytree(self.a.payload, os.path.join(tree, 'kam'))
+        packages = os.path.join(tree, 'packages')
+        shutil.copytree(self.a.packages, packages)
+        shutil.copy(self.a.kam, packages)
         volume = self.make_ext4(name + '.img', tree, '32M', 'KAMJOB')
         extra = ['-no-reboot', '-drive', f'if=virtio,format=raw,file={volume}']
         for disk in self.more:
@@ -321,12 +322,12 @@ def cycle(m: Machine, install: str, uninstall: str) -> None:
 
 
 def case_bios(m: Machine) -> None:
-    cycle(m, BIOS, UNINSTALL)
+    cycle(m, BIOS, BY_HAND + UNINSTALL)
 
 
 def case_uefi(m: Machine) -> None:
     m.use_uefi(m.a.firmware, m.a.vars, False)
-    cycle(m, UEFI, UNINSTALL + NO_ENTRY)
+    cycle(m, UEFI, BY_PACKAGE + UNINSTALL + NO_ENTRY)
 
 
 def case_refuse(m: Machine) -> None:
@@ -356,7 +357,7 @@ def case_secboot(m: Machine) -> None:
     m.boot('confirm', CONFIRM)
     m.job('known', KEY_KNOWN)
     m.boot('kam', WITH_KAM)
-    m.job('uninstall', UNINSTALL + NO_ENTRY)
+    m.job('uninstall', BY_HAND + UNINSTALL + NO_ENTRY)
 
 
 CASES: Dict[str, Callable[[Machine], None]] = {
@@ -366,7 +367,7 @@ CASES: Dict[str, Callable[[Machine], None]] = {
 
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    for name in ('image', 'packages', 'build', 'firmware', 'vars',
+    for name in ('image', 'packages', 'build', 'kam', 'firmware', 'vars',
                  'e2fsprogs'):
         ap.add_argument('--' + name, required=True)
     ap.add_argument('case', nargs='*')
@@ -379,7 +380,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def prepare(a: argparse.Namespace, work: str) -> None:
-    """The kernel of the image, and the files that a package would have."""
+    """The kernel of the image, for starts without a boot loader."""
     first, count, a.root = root_partition(a.image)
     volume = os.path.join(work, 'root.img')
     run(['dd', f'if={a.image}', f'of={volume}', 'bs=512', f'skip={first}',
@@ -393,10 +394,6 @@ def prepare(a: argparse.Namespace, work: str) -> None:
         run([debugfs, '-R',
              f'dump /boot/{hit.group(1)} {os.path.join(work, out)}', volume])
     os.remove(volume)
-    a.payload = os.path.join(work, 'payload')
-    shutil.copytree(INSTALL, a.payload)
-    for name in ('mbr.bin', 'stage2.bin', 'BOOTX64.EFI', 'BOOTAA64.EFI'):
-        shutil.copy(os.path.join(a.build, name), a.payload)
 
 
 def run_case(a: argparse.Namespace, work: str, name: str) -> bool:

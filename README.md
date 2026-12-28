@@ -167,6 +167,52 @@ make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 make test-linux-real-aa64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
 ```
 
+## Install on a Linux system
+
+Take the package for your system from the release page, or build it with
+`make packages` (needs `rpmbuild`).
+
+```sh
+sudo apt install ./kam-bootloader_*_all.deb      # Debian, Ubuntu
+sudo dnf install ./kam-bootloader-*.noarch.rpm   # Fedora
+sudo tar -C / --no-same-owner -xzf kam-bootloader-*.tar.gz  # others
+```
+
+The package alone does not change how the computer starts. This does:
+
+```sh
+sudo kam-install install
+```
+
+- `kam-install status` shows what starts the computer, and
+  `sudo kam-install uninstall` gives the start back to the boot loader from
+  before. Removing the package does the same.
+- New kernels come into the menu by themselves. On Debian and Ubuntu a hook
+  writes an entry for each kernel in `/boot`. The options come from
+  `/etc/kernel/cmdline`, which `kam-install install` fills from the running
+  system. After a change of that file run `sudo kam-install entries`.
+- `/boot` must be on a plain ext2, ext3, ext4 or FAT partition. KAM refuses
+  LVM, encryption, XFS and btrfs and changes nothing then.
+- UEFI: KAM gets its own directory `EFI/KAM` and becomes the first boot
+  entry. The other boot entries stay, the boot menu of the firmware starts
+  them.
+- UEFI with Secure Boot: `kam-install` makes a key for this computer and
+  signs KAM with it. It asks for a password. Restart, select Enroll MOK,
+  Continue, Yes, and type the password. Then run `sudo kam-install install`
+  again. Until then the computer starts as before. The key stays in
+  `/var/lib/kam`, only root can read it. Whoever is root can sign programs
+  with it.
+- BIOS: KAM goes to empty sectors before the first partition, or into the
+  BIOS boot partition of a GPT disk. The boot loader that is there keeps its
+  sectors. If there is not enough room, nothing is written.
+- BIOS, when the computer does not start any more: start a Linux system from
+  a USB stick, mount the root partition on `/mnt`, and put the old boot code
+  back. `sda` is the disk of the system:
+
+  ```sh
+  sudo dd if=/mnt/var/lib/kam/mbr.before of=/dev/sda bs=440 count=1
+  ```
+
 ## Configuration (`KAM/KAM.INI`)
 
 Line-based, no allocation, unknown sections/keys are ignored:
@@ -329,6 +375,7 @@ with your own key. You add the key once, on the PC itself.
   this UUID or label and from no other.
 - `tools/mkstage2.py`: joins the parts of the BIOS loader and writes the
   checksum of its main program.
+- `tools/mkpkg.py`: the `.deb` package and the archive for other systems.
 - `tools/addpart.py`: adds a file system image to an MBR disk image as its
   next partition.
 - `tools/isoinfo.py`, `tools/imgcheck.py`, `tools/fatread.py`:
@@ -339,6 +386,7 @@ with your own key. You add the key once, on the PC itself.
 
 `.github/workflows/ci.yaml` installs the Linux dependencies above and
 runs `make test-all` on `ubuntu-latest` for every push and pull request.
+A second job builds the packages and installs the `.deb`.
 
 ## License
 
