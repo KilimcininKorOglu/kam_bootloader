@@ -213,6 +213,20 @@ CRYPT_BOOT = CRYPT + LUKS2.format(
     5, 512, 64, '--pbkdf argon2id --pbkdf-parallel 1 $ARGON'
 ) + CRYPT_FILL.format(UUID, 'boot')
 
+# The file systems of Windows. The driver of the kernel writes them, for the
+# compressed file it is the one of ntfs-3g.
+NTFS = ('mkntfs -q -Q -F -L "my label" {} $D\n'
+        'ntfslabel --new-serial=5C26993AAC30424A $D\n')
+NTFS_FILL = FILL.replace('mount $D', 'mount -t ntfs3 $D')
+NTFS_PACKED = '''
+ntfs-3g $D /mnt
+mkdir /mnt/packed
+setfattr -n system.ntfs_attrib_be -v 0x00000800 /mnt/packed
+python3 -c 'open("/mnt/packed/text", "w").write("kernel option " * 9000)'
+umount /mnt
+'''
+EXFAT = 'mkfs.exfat -q -L "my label" {} $D\ntune.exfat -I 0x1234ABCD $D\n'
+
 # Name: size in MB, tree, and the commands that make the disk $D.
 IMAGES: Dict[str, Tuple[int, str]] = {
     'xfs-v5': (64, XFS + ' $D\n' + FILL.format('full')),
@@ -244,6 +258,12 @@ IMAGES: Dict[str, Tuple[int, str]] = {
     'btrfs-two': (264, BTRFS_TWO),
     'btrfs-empty': (400, BTRFS_EMPTY),
     'lvm': (96, LVM),
+    'ntfs': (128, NTFS.format('') + NTFS_FILL.format('win') + NTFS_PACKED),
+    'ntfs-512': (128, NTFS.format('-c 512') + NTFS_FILL.format('win')),
+    'ntfs-64k': (160, NTFS.format('-c 65536') + NTFS_FILL.format('win')),
+    'ntfs-small': (16, NTFS.format('') + NTFS_FILL.format('winsmall')),
+    'exfat': (192, EXFAT.format('') + FILL.format('win')),
+    'exfat-small': (16, EXFAT.format('-c 512') + FILL.format('winsmall')),
     'lvm-boot': (32, LVM_ONE.format('vgboot', 10) +
                  FILL.format('boot').replace('$D', '/dev/vgboot/system') +
                  'vgchange -qq -an vgboot\n'),

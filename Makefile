@@ -134,7 +134,7 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
                 config entries menu sha256 fsdriver fs blk part lvm ext xfs btrfs \
                 unpack json crypt luks unlock fat findbls bls version pe edit recovery state remember mem \
-                theme bmp paint iso9660 grublex grubcfg isolive
+                theme bmp paint ntfs exfat iso9660 grublex grubcfg isolive
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o) $(THIRD_X64)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o) $(THIRD_AA64)
 
@@ -779,7 +779,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
                entries menu sha256 fs blk part lvm ext xfs btrfs unpack json crypt luks unlock fat findbls bls \
                version \
-               edit recovery state remember mem theme crypts iso9660 grublex grubcfg isolive) $(THIRD_BIOS)
+               edit recovery state remember mem theme crypts ntfs exfat iso9660 grublex grubcfg isolive) $(THIRD_BIOS)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)

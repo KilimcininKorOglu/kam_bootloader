@@ -120,7 +120,8 @@ int kam_fs_is(const kam_fs_t *fs, const char *want) {
 
 kam_fs_status_t kam_fs_mount(kam_fs_t *fs, kam_blk_t *b) {
     static kam_fs_status_t (*const mount[])(kam_fs_t *) = {
-        kam_ext_mount, kam_xfs_mount, kam_btrfs_mount, kam_fat_mount};
+        kam_ext_mount,  kam_xfs_mount,   kam_btrfs_mount,
+        kam_ntfs_mount, kam_exfat_mount, kam_fat_mount};
     kam_usize i, k;
     for (i = 0; i < sizeof(mount) / sizeof(mount[0]); i++) {
         kam_fs_status_t s;

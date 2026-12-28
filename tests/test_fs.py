@@ -641,6 +641,65 @@ class BtrfsTest(FixtureTest):
             self.fuzz(img, 1000)
 
 
+class NtfsTest(FixtureTest):
+    FIRST = 'ntfs uuid=5C26993AAC30424A label=my label'
+
+    def test_plain(self) -> None:
+        img = self.image('ntfs')
+        r = fscheck(img)
+        self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-2000:])
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], 'mount ' + self.FIRST)
+        packed = [x for x in lines[1:] if x.split()[1].startswith('/packed')]
+        self.assertEqual(sorted(x for x in lines[1:] if x not in packed),
+                         expected(self.trees['win']))
+        # A compressed file is seen, but not read as if it were plain.
+        self.assertEqual(packed[0], 'D /packed')
+        self.assertRegex(packed[1], '^F /packed/text 126000 .* 3$')
+
+    def test_small_clusters(self) -> None:
+        self.check('ntfs-512', 'win', self.FIRST)
+
+    def test_large_clusters(self) -> None:
+        self.check('ntfs-64k', 'win', self.FIRST)
+
+    def test_paths(self) -> None:
+        img = self.image('ntfs-small')
+        for path, want in (('/ISO/A.CONF', 'F /ISO/A.CONF 23 '),
+                           ('/iso/b.conf', 'status 1'),
+                           ('/$MFT', 'status 1')):
+            r = fscheck(img, 'find', path)
+            self.assertTrue(r.stdout.splitlines()[1].startswith(want), path)
+
+    def test_no_write(self) -> None:
+        """The file system has a journal."""
+        r = fscheck(self.image('ntfs-small'), 'where', '/vmlinuz')
+        self.assertEqual(r.stdout.splitlines()[1:], ['status 3'])
+
+    def test_damaged(self) -> None:
+        self.fuzz(self.check('ntfs-small', 'winsmall', self.FIRST))
+
+
+class ExfatTest(FixtureTest):
+    FIRST = 'exfat uuid=1234-ABCD label=my label'
+
+    def test_plain(self) -> None:
+        self.check('exfat', 'win', self.FIRST)
+
+    def test_write_place(self) -> None:
+        img = self.image('exfat-small')
+        r = fscheck(img, 'where', '/VMLINUZ')
+        sector = int(r.stdout.split('sector ')[1])
+        with open(os.path.join(self.trees['winsmall'], 'vmlinuz'), 'rb') as f:
+            want = f.read(512)
+        with open(img, 'rb') as f:
+            f.seek(sector * 512)
+            self.assertEqual(f.read(512), want)
+
+    def test_damaged(self) -> None:
+        self.fuzz(self.check('exfat-small', 'winsmall', self.FIRST))
+
+
 class LvmTest(FixtureTest):
     """Volumes of one group on two partitions of a disk."""
     # first, between, a.b-c_d+e (striped), mirror, spread

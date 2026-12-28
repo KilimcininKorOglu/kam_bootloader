@@ -38,6 +38,7 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
 - btrfs'te alt birimler (subvolume), zlib, lzo veya zstd ile sıkıştırılmış
   dosyalar ve birden çok diske yayılan birimler (single, DUP, RAID 0, 1, 1C3,
   1C4 ve 10) desteklenir.
+- Windows bölümlerindeki (NTFS, exFAT) dosyalar UEFI ve BIOS'ta okunur.
 - LUKS1 veya LUKS2 ile şifrelenmiş diskler UEFI ve BIOS'ta açılır. KAM
   parolayı menüden önce veya diski menüde seçtiğinizde sorar.
 - Yeni çekirdekler `KAM.INI` değişmeden menüye gelir: Linux sistemlerinin
@@ -166,7 +167,7 @@ piksellerini doğrular.
 | `test-bios-cfgvol`                                                                       | BIOS, `KAM.INI` dosyasını yalnızca adı verilen birimden alır                                                                                                                                                        |
 | `test-noacpi-aa64`                                                                       | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                                                                                              |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, anahtar tanıtma, imzalı dosyalar başlar, imzasız ve ELF dosyaları başlamaz                                                                                                                       |
-| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS, btrfs, LVM ve LUKS imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                |
+| `test-fs`                                                                                | Host testi: `mke2fs` ile üretilen ext2/3/4 imajları ve Linux'un yazdığı XFS, btrfs, NTFS, exFAT, LVM ve LUKS imajları dosya dosya karşılaştırılır, bozuk imajlar AddressSanitizer altında denenir                                |
 | `test-ext-x64`, `test-ext-aa64`                                                          | UUID ve etiketle seçilen ext4 bölümünden, sembolik bağlantılar üzerinden Linux açılışı                                                                                                                              |
 | `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | XFS bölümünden, btrfs alt biriminden ve LVM mantıksal bölümünden Linux açılışı; BIOS'ta parolalı `KAM.INI` de oradan okunur                                                                                         |
 | `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                | Btrfs alt birimindeki açılış girdisi `KAM.INI` olmadan bulunur                                                                                                                                                      |
@@ -370,6 +371,8 @@ path \KAM\VMLINUZ.OLD
   Bu satır yoksa dosyalar `KAM.INI` dosyasının bulunduğu birimdedir.
   ext2, ext3, ext4, XFS ve btrfs'te dosya adlarında büyük/küçük harf ayrımı
   vardır.
+- KAM, NTFS'te sıkıştırılmış veya şifrelenmiş dosyaları okumaz ve NTFS'e
+  hiç yazmaz.
 - btrfs'te yol, birimin en üst düzeyinden başlar ve alt birimin adını içerir:
   `path /@/boot/vmlinuz`. KAM açılış girdilerini ve BIOS'ta `KAM.INI`
   dosyasını varsayılan alt birimde, en üst düzeyde ve oradaki alt birimlerde

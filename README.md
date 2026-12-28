@@ -33,6 +33,7 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   BIOS, symbolic links included.
 - btrfs with subvolumes, files packed with zlib, lzo or zstd, and volumes on
   several disks (single, DUP, RAID 0, 1, 1C3, 1C4 and 10).
+- Files on the partitions of Windows (NTFS, exFAT), on UEFI and BIOS.
 - Disks encrypted with LUKS1 or LUKS2 on UEFI and BIOS: KAM asks for the
   passphrase, before the menu or when you choose the disk there.
 - New kernels without a change to `KAM.INI`: the boot entries that Linux
@@ -157,7 +158,7 @@ make run-aa64
 | `test-bios-cfgvol`                                                                       | BIOS takes `KAM.INI` from the named volume only                                                                                                                                                                                  |
 | `test-noacpi-aa64`                                                                       | Boot without ACPI tables: the loader writes to no guessed serial port                                                                                                                                                            |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                                                                                                                             |
-| `test-fs`                                                                                | Host test: ext2/3/4 images of `mke2fs` and XFS, btrfs, LVM and LUKS images that Linux wrote, compared file by file, and damaged images under AddressSanitizer                                                                    |
+| `test-fs`                                                                                | Host test: ext2/3/4 images of `mke2fs` and XFS, btrfs, NTFS, exFAT, LVM and LUKS images that Linux wrote, compared file by file, and damaged images under AddressSanitizer                                                                    |
 | `test-ext-x64`, `test-ext-aa64`                                                          | Linux from an ext4 partition by UUID and label, through symbolic links                                                                                                                                                           |
 | `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | Linux from an XFS partition, a btrfs subvolume and a logical volume; on BIOS also `KAM.INI` with a password from there                                                                                                           |
 | `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                | A boot entry inside a btrfs subvolume is found without `KAM.INI`                                                                                                                                                                 |
@@ -349,6 +350,8 @@ path \KAM\VMLINUZ.OLD
 
   Without that line the files are on the volume of `KAM.INI`. File names
   on ext2, ext3, ext4, XFS and btrfs are case-sensitive.
+- KAM does not read NTFS files that are compressed or encrypted, and never
+  writes to NTFS.
 - On btrfs a path starts at the top of the volume and names the subvolume:
   `path /@/boot/vmlinuz`. KAM looks for boot entries, and on BIOS for
   `KAM.INI`, in the default subvolume, at the top and in the subvolumes

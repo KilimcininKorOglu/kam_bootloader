@@ -5,14 +5,14 @@ Linux writes this tree to the images (tests/mkfixtures.py), and the tests
 write it to a directory of the host to know what has to be there. So the
 content must be the same on every machine. It also has to pack well: the
 images are in the repository.
-Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system|live
+Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system|live|win|winsmall
        fixture_tree.py PARTITION wraps
 """
 import os
 import random
 import struct
 import sys
-from typing import Dict
+from typing import Dict, List
 
 # Placeholders that a boot test replaces with a real file (fill_image.py).
 FILLS = {'vmlinuz': 65536, 'KERNEL.ELF': 262144, 'KAM.INI': 4096,
@@ -88,6 +88,45 @@ def make_tree(root: str) -> None:
     write_parts(root, 'boot/holes', parts, (70 << 20) + 5000)
     make_unwritten(root, 'boot/unwritten', 100000)
     make_links(root)
+
+
+def make_pieces(root: str, names: List[str], count: int) -> None:
+    """Files that grow in turns, so each one has many pieces."""
+    for i in range(count):
+        for name in names:
+            with open(os.path.join(root, name), 'ab') as f:
+                f.write(b'%s %05d\n' % (name.encode(), i) * 600)
+                f.flush()
+                os.fsync(f.fileno())
+
+
+def make_win(root: str) -> None:
+    """For the file systems of Windows: without links of Unix."""
+    rnd = random.Random(10)
+    write(root, 'boot/vmlinuz-6.12.1', (rnd.randbytes(50001) * 6)[:300001])
+    write(root, 'boot/empty', b'')
+    write(root, 'boot/one', b'x')
+    write(root, 'boot/inside', b'a file in its record\n' * 20)
+    write(root, 'boot/block', rnd.randbytes(4096))
+    write(root, 'boot/\u015feker \u20ac.conf', b'title \xc3\xbc\n')
+    write(root, 'boot/' + 'n' * 250 + '.conf', b'a long name\n')
+    make_many(root, 'some', 20)
+    make_many(root, 'many', 1500)
+    parts = {i * 8192: bytes([i % 251 + 1]) * 4096 for i in range(1200)}
+    parts[70 << 20] = b'the end'
+    write_parts(root, 'boot/holes', parts, (70 << 20) + 5000)
+    make_unwritten(root, 'boot/unwritten', 100000)
+    make_pieces(root, ['boot/first', 'boot/second'], 150)
+
+
+def make_winsmall(root: str) -> None:
+    write(root, 'iso/a.conf', b'title A\nlinux /vmlinuz\n')
+    write(root, 'vmlinuz', random.Random(11).randbytes(40000))
+    write_parts(root, 'holes', {i * 8192: b'z' * 4096 for i in range(80)},
+                700000)
+    make_many(root, 'few', 3)
+    make_many(root, 'more', 300)
+    make_pieces(root, ['first', 'second'], 40)
 
 
 def make_small(root: str) -> None:
@@ -173,7 +212,7 @@ def wraps(device: str) -> bool:
 
 TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot,
          'lv': make_lv, 'tiny': make_tiny, 'packed': make_packed, 'system': make_system,
-         'live': make_live}
+         'live': make_live, 'win': make_win, 'winsmall': make_winsmall}
 
 if __name__ == '__main__':
     if sys.argv[2] == 'wraps':

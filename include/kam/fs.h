@@ -154,6 +154,27 @@ typedef struct kam_iso9660 {
     int joliet;   /* names in UTF-16 */
 } kam_iso9660_t;
 
+#define KAM_NT_BLOCK 4096u
+
+typedef struct kam_ntfs {
+    kam_u64 clusters;
+    kam_u32 cluster; /* bytes */
+    kam_u32 record;
+    kam_u32 index;     /* bytes of a directory block */
+    kam_u64 held[4];   /* number + 1 of the record in buf, 0 = none */
+    kam_u8 buf[4][KAM_NT_BLOCK];
+    kam_u8 block[KAM_NT_BLOCK]; /* of a directory */
+} kam_ntfs_t;
+
+typedef struct kam_exfat {
+    kam_u64 table; /* byte addresses in the volume */
+    kam_u64 heap;
+    kam_u32 cluster; /* bytes */
+    kam_u32 clusters;
+    /* Where the last step ended. */
+    kam_u32 seen_first, seen_index, seen_cluster;
+} kam_exfat_t;
+
 struct kam_fs {
     kam_blk_t *blk;
     const kam_fs_ops_t *ops;
@@ -168,6 +189,8 @@ struct kam_fs {
         kam_xfs_t xfs;
         kam_btrfs_t btrfs;
         kam_iso9660_t cd;
+        kam_ntfs_t ntfs;
+        kam_exfat_t exfat;
     } u;
     kam_dirent_t entry;     /* work space of kam_fs_find */
     char path[KAM_FS_PATH];
@@ -219,6 +242,8 @@ kam_fs_status_t kam_fat_mount(kam_fs_t *fs);
 kam_fs_status_t kam_ext_mount(kam_fs_t *fs);
 kam_fs_status_t kam_xfs_mount(kam_fs_t *fs);
 kam_fs_status_t kam_btrfs_mount(kam_fs_t *fs);
+kam_fs_status_t kam_ntfs_mount(kam_fs_t *fs);
+kam_fs_status_t kam_exfat_mount(kam_fs_t *fs);
 
 /* Blocks in a row: count of them from the disk block, 0 = a hole. */
 typedef struct kam_run {
