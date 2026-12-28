@@ -19,11 +19,10 @@ BIOS_HEADERS := include/kam/types.h include/kam/memmap.h \
 KAM_HEADERS := include/kam/efi.h include/kam/types.h include/kam/console.h \
                include/kam/memmap.h include/kam/elf.h include/kam/raw_serial.h \
                include/kam/scan.h include/kam/iso.h include/kam/config.h \
-               include/kam/gop.h include/kam/linux.h include/kam/bzimage.h \
+               include/kam/gop.h include/kam/linux.h \
                include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h
 KERN_HEADERS := include/kam/types.h include/kam/memmap.h \
-                include/kam/elf.h include/kam/raw_serial.h \
-                include/kam/bzimage.h
+                include/kam/elf.h include/kam/raw_serial.h
 
 CC_X64_LNX  := $(LLVM)/clang --target=x86_64-unknown-linux-gnu
 CC_AA64_LNX := $(LLVM)/clang --target=aarch64-unknown-linux-gnu
@@ -31,7 +30,7 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest check-msvc test-all clean
+.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
@@ -72,8 +71,10 @@ CL_AA64 := $(CLANG_CL) /c /Iinclude --target=aarch64-windows
 CL_SRCS_X64 := src/uefi/kam.c src/uefi/scan.c src/uefi/iso.c \
                src/uefi/config.c src/uefi/gop.c src/uefi/linux.c \
                src/uefi/sha256.c src/uefi/bootlog.c src/uefi/hello.c \
-               src/uefi/hello2.c src/uefi/hello3.c src/bios/stage2_main.c
-CL_SRCS_AA64 := src/uefi/kam.c src/kernel/kam_kernel.c src/linux/vmlinuz.c
+               src/uefi/hello2.c src/uefi/hello3.c src/linux/vmlinuz.c \
+               src/bios/stage2_main.c
+CL_SRCS_AA64 := src/uefi/kam.c src/uefi/linux.c src/kernel/kam_kernel.c \
+                src/linux/vmlinuz.c
 
 check-msvc:
 	@mkdir -p $(BUILD)
@@ -468,28 +469,22 @@ test-pwddeny-aa64: $(BUILD)/esp_pwd_aa64.img
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_pwd_aa64.img -nographic -net none -device ramfb
 
-# --- Linux fixture (flat bzImage speaking the boot protocol)
-$(BUILD)/vmlinuz_x64.o: src/linux/vmlinuz.c $(KERN_HEADERS)
+# --- Linux fixture (PE image that asks for what the EFI stub asks for)
+$(BUILD)/vmlinuz_x64.o: src/linux/vmlinuz.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_X64_LNX) $(KCFLAGS) src/linux/vmlinuz.c -o $@
+	$(CC_X64) $(CFLAGS) src/linux/vmlinuz.c -o $@
 
-$(BUILD)/vmlinuz_aa64.o: src/linux/vmlinuz.c $(KERN_HEADERS)
+$(BUILD)/vmlinuz_aa64.o: src/linux/vmlinuz.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC_AA64_LNX) $(KCFLAGS) src/linux/vmlinuz.c -o $@
+	$(CC_AA64) $(CFLAGS) src/linux/vmlinuz.c -o $@
 
-$(BUILD)/vmlinuz-x64.elf: $(BUILD)/vmlinuz_x64.o linker/vmlinuz_x64.ld
-	$(LD_LLD) -T linker/vmlinuz_x64.ld -o $@ $(BUILD)/vmlinuz_x64.o
+$(BUILD)/vmlinuz-x64.bin: $(BUILD)/vmlinuz_x64.o
+	$(LD_LLD) -flavor link -subsystem:efi_application -entry:vmlinuz_main \
+	  -out:$@ $<
 
-$(BUILD)/vmlinuz-aa64.elf: $(BUILD)/vmlinuz_aa64.o linker/vmlinuz_aa64.ld
-	$(LD_LLD) -T linker/vmlinuz_aa64.ld -o $@ $(BUILD)/vmlinuz_aa64.o
-
-$(BUILD)/vmlinuz-x64.bin: $(BUILD)/vmlinuz-x64.elf
-	$(LLVM_OBJCOPY) -O binary $< $@
-	@sz=$$(wc -c < $@); test "$$sz" -le 65536 || (echo "vmlinuz too big: $$sz"; exit 1)
-
-$(BUILD)/vmlinuz-aa64.bin: $(BUILD)/vmlinuz-aa64.elf
-	$(LLVM_OBJCOPY) -O binary $< $@
-	@sz=$$(wc -c < $@); test "$$sz" -le 65536 || (echo "vmlinuz too big: $$sz"; exit 1)
+$(BUILD)/vmlinuz-aa64.bin: $(BUILD)/vmlinuz_aa64.o
+	$(LD_LLD) -flavor link -subsystem:efi_application -entry:vmlinuz_main \
+	  -out:$@ $<
 
 $(BUILD)/test_initrd.img:
 	printf 'KAM-INITRD-DATA' > $@
@@ -513,14 +508,37 @@ $(BUILD)/esp_linux_aa64.img: uefi-aa64 $(BUILD)/vmlinuz-aa64.bin $(BUILD)/test_i
 	  --extra $(BUILD)/testcfg-linux.ini:KAM/KAM.INI
 
 test-linux-x64: $(BUILD)/esp_linux.img
-	python3 tools/drive_boot.py $(BUILD)/test_linux_x64.log 40 'KAM-BZIMAGE' '' 20 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_linux_x64.log 40 'KAM-LINUX-OK' '' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_linux.img -nographic -net none
 
 test-linux-aa64: $(BUILD)/esp_linux_aa64.img
-	python3 tools/drive_boot.py $(BUILD)/test_linux_aa64.log 90 'KAM-BZIMAGE' '' 55 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_linux_aa64.log 90 'KAM-LINUX-OK' '' 55 -- \
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_linux_aa64.img -nographic -net none -device ramfb
+
+# --- A real distribution kernel. Not in test-all: the files are yours, e.g.
+#   make test-linux-real-x64 KERNEL=vmlinuz-virt INITRD=initramfs-virt
+# "Run /init" is printed by the kernel after it unpacked the initrd.
+real_esp = printf '%s\n' 'timeout 1' '[linux]' 'label Real Linux' \
+	  'path \KAM\VMLINUZ' 'initrd \KAM\INITRD.IMG' 'cmdline $(1)' \
+	  > $(BUILD)/testcfg-real-$(2).ini && \
+	python3 tools/mkesp.py --out $(BUILD)/esp_real_$(2).img --force \
+	  --sectors 262144 $(3) --extra "$(KERNEL):KAM/VMLINUZ" \
+	  --extra "$(INITRD):KAM/INITRD.IMG" \
+	  --extra $(BUILD)/testcfg-real-$(2).ini:KAM/KAM.INI
+
+test-linux-real-x64: uefi-x64
+	$(call real_esp,console=ttyS0,x64,--x64 $(BUILD)/BOOTX64.EFI)
+	python3 tools/drive_boot.py $(BUILD)/test_linux_real_x64.log 120 'Run /init as init process' '' 100 -- \
+	  qemu-system-x86_64 -m 1024 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_real_x64.img -nographic -net none
+
+test-linux-real-aa64: uefi-aa64
+	$(call real_esp,console=ttyAMA0,aa64,--aa64 $(BUILD)/BOOTAA64.EFI)
+	python3 tools/drive_boot.py $(BUILD)/test_linux_real_aa64.log 120 'Run /init as init process' '' 100 -- \
+	  qemu-system-aarch64 -M virt -cpu cortex-a72 -m 1024 -bios $(QEMU_AA64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_real_aa64.img -nographic -net none -device ramfb
 
 # --- Bootable ISO (El Torito BIOS entry + UEFI FAT entry)
 $(BUILD)/mbr_cd.bin: src/bios/mbr.asm

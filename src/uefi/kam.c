@@ -2,7 +2,7 @@
  * Freestanding C, no libc.
  *
  * Flow: banner -> INI config + multi-volume scan -> menu ->
- * ELF direct-boot, bzImage direct-boot, ISO probe, or EFI chainload. */
+ * ELF direct-boot, Linux EFI stub, ISO probe, or EFI chainload. */
 
 #include "kam/efi.h"
 #include "kam/console.h"
@@ -613,69 +613,45 @@ static kam_status_t kam_chainload(kam_ctx_t *c, const kam_entry_t *e) {
 
 /* ---------------- Linux ---------------- */
 
-typedef struct kam_bz_job {
-    kam_u64 img_addr, ird_addr, params_addr;
-    kam_u8 *img, *ird;
-    kam_usize isize, rsize;
-} kam_bz_job_t;
-
-static kam_status_t kam_linux_claim(kam_ctx_t *c, kam_bz_job_t *j) {
-    int bz = kam_bz_claim(c->bs, &j->img_addr, &j->ird_addr, &j->params_addr);
-    if (bz > 0)
-        return KAM_EFI_SUCCESS;
-    kam_log("KAM: bzImage claim failed stage ");
-    kam_log_u64((kam_u64)(kam_u32)(-bz));
-    kam_log(" status ");
-    kam_log_hex(kam_bz_last_status);
-    kam_log(" want ");
-    kam_log_hex(kam_bz_last_want);
-    kam_log("\n");
-    return KAM_EFI_DEVICE_ERROR;
-}
-
-static kam_status_t kam_linux_read(kam_ctx_t *c, const kam_entry_t *e,
-                                   kam_bz_job_t *j) {
-    if (KAM_EFI_ERROR(kam_read_file(c, e->path, &j->img, &j->isize))) {
-        kam_log("KAM: kernel file missing\n");
+/* The kernel is a PE image, so the firmware loads and relocates it. */
+static kam_status_t kam_load_linux(kam_ctx_t *c, const kam_entry_t *e,
+                                   kam_handle_t *kernel) {
+    kam_u8 *path = kam_file_devpath(c->bs, e->dev, e->path);
+    kam_status_t s;
+    if (!path)
         return KAM_EFI_NOT_FOUND;
-    }
-    if (e->initrd[0] &&
-        KAM_EFI_ERROR(kam_read_file(c, e->initrd, &j->ird, &j->rsize))) {
-        kam_log("KAM: initrd file missing\n");
-        return KAM_EFI_NOT_FOUND;
-    }
-    return KAM_EFI_SUCCESS;
+    s = c->bs->load_image(0, c->image, path, 0, 0, kernel);
+    kam_free(c->bs, path);
+    return s;
 }
 
 static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
-    kam_bz_job_t j = {0, 0, 0, 0, 0, 0, 0};
-    kam_fw_map_t m;
-    kam_status_t s;
-    int bz;
+    kam_file_proto_t *initrd = 0;
+    kam_handle_t kernel = 0;
+    kam_status_t s = KAM_EFI_SUCCESS;
 
-    kam_log("KAM: direct linux boot\n");
-    s = kam_linux_claim(c, &j);
-    if (KAM_EFI_ERROR(s))
-        return s;
-    if (KAM_EFI_ERROR(kam_alloc_map(c->bs, &m))) {
-        kam_log("KAM: GetMemoryMap failed\n");
-        return KAM_EFI_DEVICE_ERROR;
-    }
-    kam_store_map(&m);
-    s = kam_linux_read(c, e, &j);
-    if (KAM_EFI_ERROR(s))
-        return s;
-    kam_log("KAM: jumping to bzImage.\n");
-    kam_log_flush(c->own_root);
-    bz = kam_bz_boot(c->bs, j.img, j.isize, j.ird, j.rsize,
-                     e->cmdline[0] ? e->cmdline : "kam-test", &kam_map,
-                     j.img_addr, j.ird_addr, j.params_addr);
-    if (bz > 0)
-        return KAM_EFI_SUCCESS;
-    kam_log("KAM: bzImage refused stage ");
-    kam_log_u64((kam_u64)(kam_u32)(-bz));
+    kam_log("KAM: starting Linux ");
+    kam_log_path(e->path);
     kam_log("\n");
-    return KAM_EFI_UNSUPPORTED;
+    if (e->initrd[0])
+        s = c->root->open(c->root, &initrd, e->initrd, KAM_EFI_FILE_MODE_READ,
+                          0);
+    if (KAM_EFI_ERROR(s)) {
+        kam_log_status("KAM: initrd file", s);
+        return s;
+    }
+    s = kam_load_linux(c, e, &kernel);
+    if (KAM_EFI_ERROR(s)) {
+        kam_log_status("KAM: Linux kernel", s);
+        return s;
+    }
+    kam_log_flush(c->own_root);
+    s = kam_linux_start(c->bs, kernel, e->cmdline, initrd);
+    kam_log("KAM: Linux returned, status ");
+    kam_log_hex(s);
+    kam_log("\n");
+    kam_log_flush(c->own_root);
+    return s;
 }
 
 /* ---------------- Windows layout probe ---------------- */

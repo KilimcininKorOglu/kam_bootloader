@@ -1,29 +1,19 @@
 #ifndef KAM_LINUX_H
 #define KAM_LINUX_H
 
-/* Direct bzImage boot, two phases so fixed regions are claimed before any
- * pool allocation can squat on them:
- *   kam_bz_claim: reserve image/initrd/params regions (negative on failure)
- *   kam_bz_boot: validate, copy, fill params, jump (never returns)
- */
+/* Start a Linux kernel through its EFI stub, the entry the kernel
+ * documents for every architecture. The kernel is a PE image: the caller
+ * loads it with LoadImage. The command line goes into LoadOptions. The
+ * initrd is offered as EFI_LOAD_FILE2 on the LINUX_EFI_INITRD_MEDIA_GUID
+ * device path, where kernels look for it since version 5.7. */
 
-#include "types.h"
+#include "efi.h"
 
-#define KAM_BZ_RESERVE_PAGES 16u
+#define KAM_LINUX_CMDLINE_MAX 512u
 
-struct kam_boot_services;
-struct kam_memmap;
-
-int kam_bz_claim(struct kam_boot_services *bs, kam_u64 *img_addr,
-                 kam_u64 *ird_addr, kam_u64 *params_addr);
-int kam_bz_boot(struct kam_boot_services *bs, const kam_u8 *img,
-                kam_usize img_size, const kam_u8 *initrd,
-                kam_usize initrd_size, const char *cmdline,
-                const struct kam_memmap *map, kam_u64 img_addr,
-                kam_u64 ird_addr, kam_u64 params_addr);
-
-/* Last EFI status seen by claim/boot (0 = logic error instead). */
-extern kam_usize kam_bz_last_status;
-extern kam_u64 kam_bz_last_want;
+/* cmdline: ASCII, may be empty. initrd: open file or 0. Returns only when
+ * the kernel does not take over; everything installed is removed again. */
+kam_status_t kam_linux_start(kam_boot_services_t *bs, kam_handle_t kernel,
+                             const char *cmdline, kam_file_proto_t *initrd);
 
 #endif

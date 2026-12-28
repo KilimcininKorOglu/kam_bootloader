@@ -140,6 +140,17 @@ typedef kam_status_t (*kam_start_image_fn)(kam_handle_t img,
                                             kam_usize *esize,
                                             kam_char16 **edata);
 
+typedef kam_status_t (*kam_unload_image_fn)(kam_handle_t img);
+typedef kam_status_t (*kam_install_proto_fn)(kam_handle_t *handle,
+                                              const kam_guid_t *guid,
+                                              kam_u32 type, void *iface);
+typedef kam_status_t (*kam_uninstall_proto_fn)(kam_handle_t handle,
+                                                const kam_guid_t *guid,
+                                                void *iface);
+typedef kam_status_t (*kam_locate_devpath_fn)(const kam_guid_t *guid,
+                                               const void **path,
+                                               kam_handle_t *handle);
+
 #define KAM_ALLOC_ADDRESS 2u
 
 /* Well-known protocol GUIDs. */
@@ -156,7 +167,12 @@ static const kam_guid_t KAM_GUID_FILE_INFO = {
     0x09576E92, 0x6D3F, 0x11D2,
     {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 
-/* EFI_LOADED_IMAGE_PROTOCOL head: DeviceHandle at +24, FilePath at +32. */
+static const kam_guid_t KAM_GUID_LOAD_FILE2 = {
+    0x4006C0C1, 0xFCB3, 0x403E,
+    {0x99, 0x6D, 0x4A, 0x6C, 0x87, 0x24, 0xE0, 0x6D}};
+
+/* EFI_LOADED_IMAGE_PROTOCOL up to LoadOptions: DeviceHandle at +24,
+ * FilePath at +32, LoadOptionsSize at +48, LoadOptions at +56. */
 typedef struct kam_loaded_image {
     kam_u32 rev;
     kam_u32 _pad;
@@ -164,9 +180,50 @@ typedef struct kam_loaded_image {
     kam_system_table_t *systab;
     kam_handle_t dev_handle;
     void *filepath;
+    void *reserved;
+    kam_u32 load_options_size;
+    kam_u32 _pad1;
+    void *load_options;
 } kam_loaded_image_t;
 
-KAM_STATIC_ASSERT(sizeof(kam_loaded_image_t) == 40, loaded_image_size);
+KAM_STATIC_ASSERT(sizeof(kam_loaded_image_t) == 64, loaded_image_size);
+
+/* EFI_LOAD_FILE2_PROTOCOL. */
+typedef struct kam_load_file2 kam_load_file2_t;
+typedef kam_status_t (*kam_load_file_fn)(kam_load_file2_t *self,
+                                         const void *path, kam_u8 boot_policy,
+                                         kam_usize *size, void *buf);
+struct kam_load_file2 {
+    kam_load_file_fn load_file;
+};
+
+/* Device path node header, then the vendor media path on which Linux
+ * looks for its initrd (LINUX_EFI_INITRD_MEDIA_GUID). */
+typedef struct kam_devpath {
+    kam_u8 type;
+    kam_u8 subtype;
+    kam_u8 len[2];
+} kam_devpath_t;
+
+typedef struct kam_initrd_path {
+    kam_devpath_t vendor;
+    kam_guid_t guid;
+    kam_devpath_t end;
+} kam_initrd_path_t;
+
+KAM_STATIC_ASSERT(sizeof(kam_initrd_path_t) == 24, initrd_path_size);
+
+#define KAM_INITRD_PATH_INIT                                               \
+    {                                                                      \
+        {4, 3, {20, 0}},                                                   \
+            {0x5568E427,                                                   \
+             0x68FC,                                                       \
+             0x4F3D,                                                       \
+             {0xAC, 0x74, 0xCA, 0x55, 0x52, 0x31, 0xCC, 0x68}},            \
+        {                                                                  \
+            0x7F, 0xFF, {4, 0}                                             \
+        }                                                                  \
+    }
 
 typedef struct kam_fs_proto kam_fs_proto_t;
 typedef struct kam_file_proto kam_file_proto_t;
@@ -234,19 +291,19 @@ struct kam_boot_services {
     void *signal_event;     /* +104 */
     void *close_event;      /* +112 */
     void *check_event;      /* +120 */
-    void *install_proto;    /* +128 */
+    kam_install_proto_fn install_proto; /* +128 */
     void *reinstall_proto;  /* +136 */
-    void *uninstall_proto;  /* +144 */
+    kam_uninstall_proto_fn uninstall_proto; /* +144 */
     kam_handle_proto_fn handle_proto; /* +152 */
     void *reserved;         /* +160 */
     void *reg_notify;       /* +168 */
     void *locate_handle;    /* +176 */
-    void *locate_devpath;   /* +184 */
+    kam_locate_devpath_fn locate_devpath; /* +184 */
     void *install_cfg;      /* +192 */
     kam_load_image_fn load_image;   /* +200 */
     kam_start_image_fn start_image; /* +208 */
     void *exit;             /* +216 */
-    void *unload_image;     /* +224 */
+    kam_unload_image_fn unload_image; /* +224 */
     kam_exit_bs_fn exit_bs; /* +232 */
     void *getnextcount;     /* +240 */
     kam_stall_fn stall;     /* +248 */

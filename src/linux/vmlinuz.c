@@ -1,71 +1,65 @@
-/* KAM bzImage test fixture. A flat binary speaking enough of the x86
- * Linux boot protocol for our loader to prove load + params + jump:
- * boot flag, HdrS magic, version with handover, handover offset to a
- * 64-bit C entry. BSS-free by construction (raw copy has no loader). */
+/* KAM Linux fixture: a PE image that asks its loader for the same things
+ * the EFI stub of a real kernel asks for. It checks the command line in
+ * LoadOptions and fetches the initrd through LoadFile2, then reports.
+ * `make test-linux-real` boots an actual kernel. */
 
-#include "kam/types.h"
-#include "kam/memmap.h"
-#include "kam/raw_serial.h"
-#include "kam/bzimage.h"
+#include "kam/efi.h"
+#include "kam/console.h"
 
-/* Setup area: boot sector (AA55 at 510) plus the header sector carrying
- * HdrS/version/handover at their documented file offsets. */
-__attribute__((section(".setup"), used)) static const kam_u8 vmlinuz_setup[1024] = {
-    [510] = 0x55,
-    [511] = 0xAA,
-    [0x202] = 'H',
-    [0x203] = 'd',
-    [0x204] = 'r',
-    [0x205] = 'S',
-    [0x206] = 0x0C,
-    [0x207] = 0x02,
-    /* handover_offset = 0x1000 (.text base): patched here as bytes. */
-    [0x264] = 0x00,
-    [0x265] = 0x10,
-    [0x266] = 0x00,
-    [0x267] = 0x00,
-};
+static const char KAM_WANT_CMDLINE[] = "kam-test console=ttyS0";
+static const char KAM_WANT_INITRD[] = "KAM-INITRD-DATA";
 
-static int kam_streq16(const kam_u8 *a, const char *b) {
-    kam_usize i = 0;
-    while (b[i]) {
-        if (a[i] != (kam_u8)b[i])
+static const kam_initrd_path_t kam_path = KAM_INITRD_PATH_INIT;
+
+static int kam_cmdline_ok(const kam_loaded_image_t *li) {
+    const kam_char16 *s = (const kam_char16 *)li->load_options;
+    kam_usize i;
+    if (!s || li->load_options_size != sizeof(KAM_WANT_CMDLINE) * 2)
+        return 0;
+    for (i = 0; i < sizeof(KAM_WANT_CMDLINE); i++) {
+        if (s[i] != (kam_char16)KAM_WANT_CMDLINE[i])
             return 0;
-        i++;
     }
     return 1;
 }
 
-/* Entered via the handover jump. The params address arrives through a
- * fixed mailbox (robust across toolchains); register-level handover ABI
- * conformance is verified against real kernels as a follow-up. */
-#define KAM_BZ_MBOX_PTR ((volatile kam_u64 *)(kam_usize)KAM_BZ_MBOX)
+static int kam_initrd_ok(kam_boot_services_t *bs) {
+    static char buf[64];
+    const void *path = &kam_path;
+    kam_load_file2_t *lf = 0;
+    kam_handle_t handle = 0;
+    kam_usize size = 0, i;
 
-void vmlinuz_entry(void) {
-    const kam_u8 *params = (const kam_u8 *)(kam_usize)*KAM_BZ_MBOX_PTR;
-    kam_u8 n;
-    kam_u32 cmd_ptr;
-    kam_u64 i;
-
-    kam_raw_serial_init();
-    if (!params)
-        kam_raw_halt();
-    n = params[0x1E8];
-    cmd_ptr = (kam_u32)params[0x228] | ((kam_u32)params[0x229] << 8) |
-              ((kam_u32)params[0x22A] << 16) | ((kam_u32)params[0x22B] << 24);
-    if (n == 0 || cmd_ptr == 0)
-        kam_raw_halt();
-    if (!kam_streq16((const kam_u8 *)(kam_usize)cmd_ptr, "kam-test"))
-        kam_raw_halt();
-    kam_raw_puts("KAM-BZIMAGE e820=");
-    kam_raw_put_u64(n);
-    kam_raw_puts(" cmd=");
-    for (i = 0; i < 32; i++) {
-        char c = ((const char *)(kam_usize)cmd_ptr)[i];
-        if (!c)
-            break;
-        kam_raw_putc(c);
+    if (KAM_EFI_ERROR(
+            bs->locate_devpath(&KAM_GUID_LOAD_FILE2, &path, &handle)) ||
+        KAM_EFI_ERROR(
+            bs->handle_proto(handle, &KAM_GUID_LOAD_FILE2, (void **)&lf)))
+        return 0;
+    if (lf->load_file(lf, path, 0, &size, 0) != KAM_EFI_BUFFER_TOO_SMALL ||
+        size != sizeof(KAM_WANT_INITRD) - 1)
+        return 0;
+    if (KAM_EFI_ERROR(lf->load_file(lf, path, 0, &size, buf)))
+        return 0;
+    for (i = 0; i < size; i++) {
+        if (buf[i] != KAM_WANT_INITRD[i])
+            return 0;
     }
-    kam_raw_puts("\nKAM-BZIMAGE halting.\n");
-    kam_raw_halt();
+    return 1;
+}
+
+kam_status_t vmlinuz_main(kam_handle_t image, kam_system_table_t *st) {
+    kam_loaded_image_t *li = 0;
+    int cmdline, initrd;
+    if (KAM_EFI_ERROR(st->boot->handle_proto(image, &KAM_GUID_LOADED_IMAGE,
+                                             (void **)&li)))
+        return KAM_EFI_UNSUPPORTED;
+    cmdline = kam_cmdline_ok(li);
+    initrd = kam_initrd_ok(st->boot);
+    if (!cmdline)
+        kam_puts(st, "KAM-LINUX bad command line\n");
+    if (!initrd)
+        kam_puts(st, "KAM-LINUX bad initrd\n");
+    if (cmdline && initrd)
+        kam_puts(st, "KAM-LINUX-OK\n");
+    return KAM_EFI_SUCCESS;
 }
