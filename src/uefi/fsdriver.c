@@ -334,10 +334,27 @@ static int kam_publish(kam_volume_t *v) {
     return 1;
 }
 
+/* Firmware that boots fast connects its drivers to the boot disk alone.
+ * Without them another disk shows neither DiskIo nor partitions. */
+static void kam_connect_disks(kam_boot_services_t *bs) {
+    kam_handle_t *devs = 0;
+    kam_usize n = 0, i;
+    if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL, &KAM_GUID_BLOCK_IO,
+                                          0, &n, &devs)))
+        return;
+    for (i = 0; i < n; i++) {
+        void *io = 0;
+        if (KAM_EFI_ERROR(bs->handle_proto(devs[i], &KAM_GUID_DISK_IO, &io)))
+            bs->connect(devs[i], 0, 0, 1);
+    }
+    bs->free_pool(devs);
+}
+
 void kam_fsdrv_install(kam_boot_services_t *bs) {
     kam_handle_t *devs = 0;
     kam_volume_t *v = 0; /* a volume that no device took yet */
     kam_usize n = 0, i;
+    kam_connect_disks(bs);
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL, &KAM_GUID_BLOCK_IO,
                                           0, &n, &devs)))
         return;

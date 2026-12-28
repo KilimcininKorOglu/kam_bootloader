@@ -195,6 +195,11 @@ typedef kam_status_t (*kam_locate_devpath_fn)(const kam_guid_t *guid,
                                                const void **path,
                                                kam_handle_t *handle);
 
+typedef kam_status_t (*kam_connect_fn)(kam_handle_t controller,
+                                        kam_handle_t *drivers,
+                                        const void *remaining,
+                                        kam_u8 recursive);
+
 #define KAM_ALLOC_ANY 0u
 #define KAM_ALLOC_ADDRESS 2u
 
@@ -399,7 +404,7 @@ struct kam_boot_services {
     void *getnextcount;     /* +240 */
     kam_stall_fn stall;     /* +248 */
     kam_watchdog_fn set_watchdog; /* +256 */
-    void *connect;          /* +264 */
+    kam_connect_fn connect; /* +264 */
     void *disconnect;       /* +272 */
     void *openproto;        /* +280 */
     void *closeproto;       /* +288 */
