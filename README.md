@@ -15,7 +15,12 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
 - Third-party `.EFI` binaries via `LoadImage`/`StartImage` chainload.
 - Linux kernels with an EFI stub, on x86_64 and AArch64: command line in
   `LoadOptions`, initrd through `LoadFile2` (Linux 5.7 or newer).
-- ISO9660 + El Torito probe, Windows layout detection, GOP header art.
+- ISO files (UEFI only): KAM checks the image, copies it into RAM, shows
+  it to the firmware as a CD drive and starts its default loader. This
+  needs free RAM of the size of the ISO, and firmware with RAM disk
+  support (UEFI 2.6). Some installers do not find their files on such a
+  drive.
+- Windows layout detection, GOP header art.
 - Static `KAM/KAM.INI` config (labels, timeout, default, salted SHA-256
   boot password, per-entry initrd/cmdline) merged with a dynamic
   multi-volume scan (own ESP, other disks, data partitions; dedupe
@@ -91,6 +96,8 @@ make run-aa64
 | `test-x64`, `test-aa64`                 | Default boot reaches the test kernel                                                                                       |
 | `test-chain-x64`, `test-chain-aa64`     | `.EFI` chainload via LoadImage/StartImage                                                                                  |
 | `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito probe                                                                                                  |
+| `test-isoboot-x64`                      | The loader inside an ISO starts from the RAM disk                                                                          |
+| `test-isobig-x64`                       | An ISO larger than the free RAM gets a message                                                                             |
 | `test-config-x64`, `test-config-aa64`   | `KAM.INI` labels, timeout, default entry                                                                                   |
 | `test-win-x64`                          | Windows layout detection                                                                                                   |
 | `test-linux-x64`, `test-linux-aa64`     | Linux entry: command line and initrd reach the kernel                                                                      |

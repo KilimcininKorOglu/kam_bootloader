@@ -2,7 +2,7 @@
  * Freestanding C, no libc.
  *
  * Flow: banner -> INI config + multi-volume scan -> menu ->
- * ELF direct-boot, Linux EFI stub, ISO probe, or EFI chainload. */
+ * ELF direct-boot, Linux EFI stub, ISO as RAM disk, or EFI chainload. */
 
 #include "kam/efi.h"
 #include "kam/console.h"
@@ -17,6 +17,8 @@
 #include "kam/sha256.h"
 #include "kam/bootlog.h"
 #include "kam/acpi.h"
+#include "kam/devpath.h"
+#include "kam/ramdisk.h"
 
 #if defined(__x86_64__)
 #define KAM_ARCH_NAME "x86_64 UEFI"
@@ -357,46 +359,6 @@ static void kam_password_gate(kam_system_table_t *st) {
     kam_raw_halt();
 }
 
-/* ---------------- ISO ---------------- */
-
-static int kam_iso_read_sector(void *ctx, kam_u32 lba, kam_u8 *out) {
-    kam_file_proto_t *f = (kam_file_proto_t *)ctx;
-    kam_usize size = KAM_ISO_SECTOR;
-    if (KAM_EFI_ERROR(f->setpos(f, (kam_u64)lba * KAM_ISO_SECTOR)) ||
-        KAM_EFI_ERROR(f->read(f, &size, out)))
-        return 1;
-    return size != KAM_ISO_SECTOR;
-}
-
-/* ISO probe: verify volume + catalog sector by sector, report. */
-static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_char16 *path) {
-    kam_file_proto_t *f = 0;
-    kam_iso_io_t io;
-    kam_status_t s;
-
-    kam_log("KAM: probing ");
-    kam_log_path(path);
-    kam_log("\n");
-    s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
-    if (KAM_EFI_ERROR(s) || !f) {
-        kam_log("KAM: iso file missing\n");
-        return KAM_EFI_NOT_FOUND;
-    }
-    io.read = kam_iso_read_sector;
-    io.ctx = f;
-    io.puts = kam_log;
-    io.putc = kam_log_char;
-    io.putu = kam_log_u64;
-    if (kam_iso_boot_report(&io)) {
-        kam_log("KAM: bad ISO image\n");
-        s = KAM_EFI_UNSUPPORTED;
-    }
-    f->close(f);
-    kam_log("KAM: iso probe returned\n");
-    kam_log_flush(c->own_root);
-    return s;
-}
-
 /* ---------------- ELF ---------------- */
 
 static void kam_print_map(void) {
@@ -564,18 +526,6 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
 
 /* ---------------- chainload ---------------- */
 
-/* Bytes before the end node of a device path, or 0 when it is broken. */
-static kam_usize kam_devpath_len(const kam_u8 *p) {
-    kam_usize off = 0;
-    while (p[off] != 0x7F || p[off + 1] != 0xFF) {
-        kam_usize len = (kam_usize)p[off + 2] | ((kam_usize)p[off + 3] << 8);
-        if (len < 4)
-            return 0;
-        off += len;
-    }
-    return off;
-}
-
 static void kam_devpath_node(kam_u8 *n, kam_u8 type, kam_u8 sub,
                              kam_usize len) {
     n[0] = type;
@@ -613,16 +563,18 @@ static kam_u8 *kam_file_devpath(kam_boot_services_t *bs, kam_handle_t dev,
     return buf;
 }
 
-/* EFI chainload: LoadImage/StartImage on the entry's own volume. */
-static kam_status_t kam_chainload(kam_ctx_t *c, const kam_entry_t *e) {
+/* EFI chainload: LoadImage/StartImage of a file on the volume dev. */
+static kam_status_t kam_chainload(kam_ctx_t *c, kam_handle_t dev,
+                                  const kam_char16 *file) {
     kam_handle_t child = 0;
     kam_status_t s = KAM_EFI_NOT_FOUND;
     kam_u8 *path;
 
     kam_log("KAM: chainloading ");
-    kam_log_path(e->path);
+    kam_log_path(file);
     kam_log("\n");
-    path = kam_file_devpath(c->bs, e->dev, e->path);
+    kam_log_flush(c->own_root);
+    path = kam_file_devpath(c->bs, dev, file);
     if (path) {
         s = c->bs->load_image(0, c->image, path, 0, 0, &child);
         if (!KAM_EFI_ERROR(s) && child)
@@ -630,6 +582,100 @@ static kam_status_t kam_chainload(kam_ctx_t *c, const kam_entry_t *e) {
         kam_free(c->bs, path);
     }
     kam_log("KAM: chainload returned\n");
+    kam_log_flush(c->own_root);
+    return s;
+}
+
+/* ---------------- ISO ---------------- */
+
+/* Default loader of a removable medium (UEFI 3.5.1.1). */
+static const kam_char16 KAM_P_LOADER[] = {
+    '\\', 'E', 'F', 'I', '\\', 'B', 'O', 'O', 'T', '\\', 'B', 'O', 'O', 'T',
+#if defined(__aarch64__)
+    'A', 'A', '6', '4',
+#else
+    'X', '6', '4',
+#endif
+    '.', 'E', 'F', 'I', 0};
+
+static int kam_iso_read_sector(void *ctx, kam_u32 lba, kam_u8 *out) {
+    kam_file_proto_t *f = (kam_file_proto_t *)ctx;
+    kam_usize size = KAM_ISO_SECTOR;
+    if (KAM_EFI_ERROR(f->setpos(f, (kam_u64)lba * KAM_ISO_SECTOR)) ||
+        KAM_EFI_ERROR(f->read(f, &size, out)))
+        return 1;
+    return size != KAM_ISO_SECTOR;
+}
+
+/* Verify volume + catalog sector by sector before the long copy. */
+static int kam_iso_ok(kam_file_proto_t *f) {
+    kam_iso_io_t io;
+    io.read = kam_iso_read_sector;
+    io.ctx = f;
+    io.puts = kam_log;
+    io.putc = kam_log_char;
+    io.putu = kam_log_u64;
+    return kam_iso_boot_report(&io) == 0;
+}
+
+static const char *kam_ramdisk_error(kam_status_t s) {
+    if (s == KAM_EFI_UNSUPPORTED)
+        return "KAM: this firmware has no RAM disk support\n";
+    if (s == KAM_EFI_OUT_OF_RESOURCES)
+        return "KAM: not enough free RAM for this ISO\n";
+    return "KAM: the ISO could not be read into RAM\n";
+}
+
+/* Copy the ISO into RAM, show it to the firmware as a CD and start the
+ * loader on it. Only returns when that loader gives up. */
+static kam_status_t kam_start_iso(kam_ctx_t *c, kam_file_proto_t *f) {
+    kam_file_info_t *info = (kam_file_info_t *)kam_info_buf;
+    kam_usize info_size = sizeof(kam_info_buf);
+    kam_ramdisk_t rd;
+    kam_handle_t dev;
+    kam_status_t s = f->getinfo(f, &KAM_GUID_FILE_INFO, &info_size, info);
+
+    if (KAM_EFI_ERROR(s))
+        return s;
+    kam_log("KAM: loading ");
+    kam_log_u64((info->filesize + (1u << 20) - 1) >> 20);
+    kam_log(" MB into RAM, this can take a while\n");
+    s = kam_ramdisk_create(c->bs, f, info->filesize, &rd);
+    if (KAM_EFI_ERROR(s)) {
+        kam_log(kam_ramdisk_error(s));
+        return s;
+    }
+    dev = kam_ramdisk_volume(c->bs, &rd, KAM_P_LOADER);
+    if (dev) {
+        s = kam_chainload(c, dev, KAM_P_LOADER);
+    } else {
+        kam_log("KAM: no UEFI loader for this machine in the ISO\n");
+        s = KAM_EFI_NOT_FOUND;
+    }
+    kam_ramdisk_destroy(c->bs, &rd);
+    return s;
+}
+
+static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_char16 *path) {
+    kam_file_proto_t *f = 0;
+    kam_status_t s;
+
+    kam_log("KAM: probing ");
+    kam_log_path(path);
+    kam_log("\n");
+    s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
+    if (KAM_EFI_ERROR(s) || !f) {
+        kam_log("KAM: iso file missing\n");
+        return KAM_EFI_NOT_FOUND;
+    }
+    if (kam_iso_ok(f)) {
+        s = kam_start_iso(c, f);
+    } else {
+        kam_log("KAM: bad ISO image\n");
+        s = KAM_EFI_UNSUPPORTED;
+    }
+    f->close(f);
+    kam_log("KAM: iso boot returned\n");
     kam_log_flush(c->own_root);
     return s;
 }
@@ -807,7 +853,7 @@ static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
     case KAM_ENTRY_ISO:
         return kam_boot_iso(c, e->path);
     default:
-        return kam_chainload(c, e);
+        return kam_chainload(c, e->dev, e->path);
     }
 }
 

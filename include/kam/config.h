@@ -16,7 +16,7 @@
  *   label Hello
  *   path \KAM\HELLO.EFI
  *
- *   [iso]          # ISO9660 + El Torito probe
+ *   [iso]          # started from a RAM disk (UEFI)
  *   label Test ISO
  *   path \KAM\TEST.ISO
  *

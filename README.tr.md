@@ -18,8 +18,12 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
 - EFI stub içeren Linux çekirdekleri (x86_64 ve AArch64): komut satırı
   `LoadOptions` ile, initrd `LoadFile2` ile verilir (Linux 5.7 veya
   üstü).
-- ISO9660 + El Torito denetimi, Windows yerleşim tespiti, GOP başlık
-  resmi.
+- ISO dosyaları (yalnızca UEFI): KAM imajı denetler, RAM'e kopyalar,
+  firmware'e CD sürücüsü olarak tanıtır ve içindeki varsayılan
+  yükleyiciyi başlatır. Bunun için ISO boyutu kadar boş RAM ve RAM disk
+  destekleyen bir firmware (UEFI 2.6) gerekir. Bazı kurulum programları
+  dosyalarını böyle bir sürücüde bulamaz.
+- Windows yerleşim tespiti, GOP başlık resmi.
 - Statik `KAM/KAM.INI` yapılandırması (etiketler, zaman aşımı, varsayılan
   girdi, tuzlanmış SHA-256 açılış parolası, girdi başına initrd/komut
   satırı) ile dinamik çok birimli taramanın birleşimi (kendi ESP'si,
@@ -99,6 +103,8 @@ piksellerini doğrular.
 | `test-x64`, `test-aa64`                 | Varsayılan açılış test çekirdeğine ulaşır                                                                                                          |
 | `test-chain-x64`, `test-chain-aa64`     | LoadImage/StartImage ile `.EFI` chainload                                                                                                          |
 | `test-iso-x64`, `test-iso-aa64`         | ISO9660 + El Torito denetimi                                                                                                                       |
+| `test-isoboot-x64`                      | ISO içindeki yükleyici RAM diskten başlar                                                                                                          |
+| `test-isobig-x64`                       | Boş RAM'den büyük ISO için mesaj gösterilir                                                                                                        |
 | `test-config-x64`, `test-config-aa64`   | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                |
 | `test-win-x64`                          | Windows yerleşim tespiti                                                                                                                           |
 | `test-linux-x64`, `test-linux-aa64`     | Linux girişi: komut satırı ve initrd çekirdeğe ulaşır                                                                                              |

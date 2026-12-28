@@ -31,7 +31,8 @@ typedef kam_uintn kam_status_t;
 #define KAM_EFI_SUCCESS            ((kam_status_t)0)
 #define KAM_EFI_ERROR_BIT          ((kam_status_t)1 << (sizeof(kam_status_t) * 8 - 1))
 #define KAM_EFI_BUFFER_TOO_SMALL   (KAM_EFI_ERROR_BIT | 5)
-#define KAM_EFI_NOT_FOUND          (KAM_EFI_ERROR_BIT | 14)
+#define KAM_EFI_OUT_OF_RESOURCES   (KAM_EFI_ERROR_BIT | 9)
+#define KAM_EFI_NOT_FOUND         (KAM_EFI_ERROR_BIT | 14)
 #define KAM_EFI_UNSUPPORTED        (KAM_EFI_ERROR_BIT | 3)
 #define KAM_EFI_DEVICE_ERROR       (KAM_EFI_ERROR_BIT | 7)
 
@@ -122,6 +123,7 @@ typedef struct kam_mem_desc {
 KAM_STATIC_ASSERT(sizeof(kam_mem_desc_t) == 40, mem_desc_size);
 
 /* Memory types we care about (EFI_MEMORY_TYPE). */
+#define KAM_EFI_RESERVED 0u
 #define KAM_EFI_LOADER_CODE 1u
 #define KAM_EFI_LOADER_DATA 2u
 #define KAM_EFI_BOOT_CODE 3u
@@ -134,6 +136,7 @@ typedef kam_status_t (*kam_get_map_fn)(
 typedef kam_status_t (*kam_exit_bs_fn)(kam_handle_t image, kam_usize key);
 typedef kam_status_t (*kam_alloc_pages_fn)(kam_u32 type, kam_u32 memtype,
                                             kam_usize pages, kam_u64 *addr);
+typedef kam_status_t (*kam_free_pages_fn)(kam_u64 addr, kam_usize pages);
 typedef kam_status_t (*kam_alloc_pool_fn)(kam_u32 memtype, kam_usize size,
                                            void **buf);
 typedef kam_status_t (*kam_free_pool_fn)(void *buf);
@@ -169,6 +172,7 @@ typedef kam_status_t (*kam_locate_devpath_fn)(const kam_guid_t *guid,
                                                const void **path,
                                                kam_handle_t *handle);
 
+#define KAM_ALLOC_ANY 0u
 #define KAM_ALLOC_ADDRESS 2u
 
 /* Well-known protocol GUIDs. */
@@ -303,7 +307,7 @@ struct kam_boot_services {
     void *raise_tpl;        /* +24 */
     void *restore_tpl;      /* +32 */
     kam_alloc_pages_fn alloc_pages; /* +40 */
-    void *free_pages;       /* +48 */
+    kam_free_pages_fn free_pages; /* +48 */
     kam_get_map_fn get_map; /* +56 */
     kam_alloc_pool_fn alloc_pool;   /* +64 */
     kam_free_pool_fn free_pool; /* +72 */

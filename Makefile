@@ -21,7 +21,7 @@ KAM_HEADERS := include/kam/efi.h include/kam/types.h include/kam/console.h \
                include/kam/scan.h include/kam/iso.h include/kam/config.h \
                include/kam/gop.h include/kam/linux.h \
                include/kam/sha256.h include/kam/bootlog.h include/kam/cpu.h \
-               include/kam/acpi.h
+               include/kam/acpi.h include/kam/devpath.h include/kam/ramdisk.h
 KERN_HEADERS := include/kam/types.h include/kam/memmap.h \
                 include/kam/elf.h include/kam/raw_serial.h
 
@@ -31,12 +31,13 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
+.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-isoboot-x64 test-isobig-x64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-linux-real-x64 test-linux-real-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit test-bios-badaddr test-bios-bigmap test-noacpi-aa64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest complexity check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
 test-all: test-bios unittest complexity check-msvc \
-  test-x64 test-chain-x64 test-iso-x64 test-config-x64 test-win-x64 \
+  test-x64 test-chain-x64 test-iso-x64 test-isoboot-x64 test-isobig-x64 \
+  test-config-x64 test-win-x64 \
   test-linux-x64 test-gop-x64 test-cd-bios test-cd-efi test-usb-bios \
   test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 \
   test-fullmenu-x64 test-otherloader-x64 test-nogop-x64 test-bios-32bit \
@@ -73,7 +74,8 @@ CL_X64 := $(CLANG_CL) /c /Iinclude --target=x86_64-windows
 CL_AA64 := $(CLANG_CL) /c /Iinclude --target=aarch64-windows
 CL_SRCS_X64 := src/uefi/kam.c src/uefi/scan.c src/uefi/iso.c \
                src/uefi/config.c src/uefi/gop.c src/uefi/linux.c \
-               src/uefi/sha256.c src/uefi/bootlog.c src/uefi/hello.c \
+               src/uefi/sha256.c src/uefi/bootlog.c src/uefi/ramdisk.c \
+               src/uefi/hello.c \
                src/uefi/hello2.c src/uefi/hello3.c src/linux/vmlinuz.c \
                src/bios/stage2_main.c
 CL_SRCS_AA64 := src/uefi/kam.c src/uefi/linux.c src/kernel/kam_kernel.c \
@@ -160,15 +162,27 @@ $(BUILD)/bootlog_aa64.o: src/uefi/bootlog.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_AA64) $(CFLAGS) src/uefi/bootlog.c -o $@
 
-$(BUILD)/BOOTX64.EFI: $(BUILD)/kam_x64.o $(BUILD)/scan_x64.o $(BUILD)/iso_x64.o $(BUILD)/config_x64.o $(BUILD)/gop_x64.o $(BUILD)/linux_x64.o $(BUILD)/sha_x64.o $(BUILD)/bootlog_x64.o
-	@test -x $(LD_LLD) || (echo "ld.lld missing: brew install lld"; exit 1)
-	$(LD_LLD) -flavor link -subsystem:efi_application -entry:efi_main \
-	  -out:$@ $(BUILD)/kam_x64.o $(BUILD)/scan_x64.o $(BUILD)/iso_x64.o $(BUILD)/config_x64.o $(BUILD)/gop_x64.o $(BUILD)/linux_x64.o $(BUILD)/sha_x64.o $(BUILD)/bootlog_x64.o
+$(BUILD)/ramdisk_x64.o: src/uefi/ramdisk.c $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_X64) $(CFLAGS) src/uefi/ramdisk.c -o $@
 
-$(BUILD)/BOOTAA64.EFI: $(BUILD)/kam_aa64.o $(BUILD)/scan_aa64.o $(BUILD)/iso_aa64.o $(BUILD)/config_aa64.o $(BUILD)/gop_aa64.o $(BUILD)/linux_aa64.o $(BUILD)/sha_aa64.o $(BUILD)/bootlog_aa64.o
+$(BUILD)/ramdisk_aa64.o: src/uefi/ramdisk.c $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC_AA64) $(CFLAGS) src/uefi/ramdisk.c -o $@
+
+UEFI_MODULES := kam scan iso config gop linux sha bootlog ramdisk
+UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o)
+UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o)
+
+$(BUILD)/BOOTX64.EFI: $(UEFI_X64_OBJS)
 	@test -x $(LD_LLD) || (echo "ld.lld missing: brew install lld"; exit 1)
 	$(LD_LLD) -flavor link -subsystem:efi_application -entry:efi_main \
-	  -out:$@ $(BUILD)/kam_aa64.o $(BUILD)/scan_aa64.o $(BUILD)/iso_aa64.o $(BUILD)/config_aa64.o $(BUILD)/gop_aa64.o $(BUILD)/linux_aa64.o $(BUILD)/sha_aa64.o $(BUILD)/bootlog_aa64.o
+	  -out:$@ $(UEFI_X64_OBJS)
+
+$(BUILD)/BOOTAA64.EFI: $(UEFI_AA64_OBJS)
+	@test -x $(LD_LLD) || (echo "ld.lld missing: brew install lld"; exit 1)
+	$(LD_LLD) -flavor link -subsystem:efi_application -entry:efi_main \
+	  -out:$@ $(UEFI_AA64_OBJS)
 
 # --- HELLO.EFI chainload fixtures (entry: hello_main)
 $(BUILD)/hello_x64.o: src/uefi/hello.c $(KAM_HEADERS)
@@ -249,18 +263,56 @@ test-noacpi-aa64: uefi-aa64 kernel-aa64
 	! grep -a -q "jumping to kernel" $(BUILD)/test_noacpi_aa64.log
 
 test-iso-x64: esp
-	python3 tools/drive_boot.py $(BUILD)/test_iso_x64.log 40 'KAM-ISO-OK' '3' 20 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_iso_x64.log 40 'iso boot returned' '3' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
+	grep -a -q "KAM-ISO-OK" $(BUILD)/test_iso_x64.log
+	grep -a -q "no UEFI loader for this machine in the ISO" $(BUILD)/test_iso_x64.log
+
+# --- ISO boot: only the ISO holds HELLO.EFI (as its default loader), so its
+# output proves that the loader on the RAM disk ran.
+$(BUILD)/esp_hello.img: $(BUILD)/HELLOX64.EFI
+	python3 tools/mkesp.py --out $@ --force --sectors 16384 --superfloppy --x64 $<
+
+$(BUILD)/hello.iso: bios $(BUILD)/stage2.bin $(BUILD)/kernel-x64.elf $(BUILD)/mbr_cd.bin $(BUILD)/esp_hello.img
+	python3 tools/mkiso.py --bootable --out $@ \
+	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel-x64.elf \
+	  --mbr $(BUILD)/mbr_cd.bin --efiimg $(BUILD)/esp_hello.img
+
+$(BUILD)/esp_isoboot.img: uefi-x64 $(BUILD)/hello.iso
+	python3 tools/mkesp.py --out $@ --force --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
+	  --extra $(BUILD)/hello.iso:KAM/HELLO.ISO
+
+test-isoboot-x64: $(BUILD)/esp_isoboot.img
+	python3 tools/drive_boot.py $(BUILD)/test_isoboot_x64.log 40 'iso boot returned' '' 20 -- \
+	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_isoboot.img -nographic -net none
+	grep -a -q "KAM-HELLO" $(BUILD)/test_isoboot_x64.log
+
+# An ISO larger than the free RAM (110MB, the machine has 128MB) gets a
+# message, not a crash.
+$(BUILD)/esp_bigiso.img: uefi-x64 $(BUILD)/hello.iso
+	cp $(BUILD)/hello.iso $(BUILD)/big.iso
+	dd if=/dev/zero of=$(BUILD)/big.iso bs=1048576 seek=109 count=1 conv=notrunc 2>/dev/null
+	python3 tools/mkesp.py --out $@ --force --sectors 262144 --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
+	  --extra $(BUILD)/big.iso:KAM/BIG.ISO
+
+test-isobig-x64: $(BUILD)/esp_bigiso.img
+	python3 tools/drive_boot.py $(BUILD)/test_isobig_x64.log 40 'iso boot returned' '' 20 -- \
+	  qemu-system-x86_64 -m 128 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_bigiso.img -nographic -net none
+	grep -a -q "not enough free RAM for this ISO" $(BUILD)/test_isobig_x64.log
 
 test-iso-aa64: uefi-aa64 kernel-aa64 hello-aa64 testiso
 	python3 tools/mkesp.py --out $(BUILD)/esp_aa64.img --force --aa64 $(BUILD)/BOOTAA64.EFI --startup-nsh \
 	  --extra $(BUILD)/kernel-aa64.elf:KAM/KERNEL.ELF \
 	  --extra $(BUILD)/HELLOAA64.EFI:KAM/HELLO.EFI \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO
-	python3 tools/drive_boot.py $(BUILD)/test_iso_aa64.log 90 'KAM-ISO-OK' '3' 55 -- \
+	python3 tools/drive_boot.py $(BUILD)/test_iso_aa64.log 90 'iso boot returned' '3' 55 -- \
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_aa64.img -nographic -net none -device ramfb
+	grep -a -q "KAM-ISO-OK" $(BUILD)/test_iso_aa64.log
+	grep -a -q -e "no RAM disk support" -e "no UEFI loader for this machine" $(BUILD)/test_iso_aa64.log
 
 # --- Static config test images (timeout 1, default 2 -> HELLO, no keys)
 $(BUILD)/testcfg.ini:
