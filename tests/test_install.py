@@ -9,10 +9,11 @@ libefivar1t64 and sbsigntool. Ubuntu: none.
 Usage: test_install.py --image IMAGE --packages DIR --build build
            --kam KAM.deb --firmware CODE.fd --vars VARS.fd
            --e2fsprogs DIR [CASE...]
-Cases: mbr (needs /boot on the root partition) bios uefi refuse secboot
+Cases: mbr (needs /boot on the root partition) bios xfs uefi refuse secboot
 (needs build/shim). They run side by side.
 """
 import argparse
+import lzma
 import os
 import re
 import shutil
@@ -179,6 +180,33 @@ cmp /root/disk1 /root/disk2
 mv /root/mbr.before /var/lib/kam/
 '''
 
+# /boot moves to the first partition of the second disk.
+MOVE_BOOT = r'''
+mount /dev/vdc1 /mnt
+cp -a /boot/vmlinuz-* /boot/initrd.img-* /boot/config-* /boot/grub /mnt/
+umount /mnt
+echo "UUID=$(blkid -s UUID -o value /dev/vdc1) /boot xfs defaults 0 2" \
+    >> /etc/fstab
+'''
+ON_XFS = r'''
+[ "$(findmnt -n -o FSTYPE /boot)" = xfs ]
+kam-install install > /root/out
+cat /root/out
+grep 'KAM cannot remember the last entry' /root/out
+kam-install status | grep 'KAM starts from /dev/vdc'
+[ -s /boot/KAM/KAM.INI ]
+[ ! -e /boot/KAM/STATE ]
+'''
+OFF_XFS = r'''
+fails grep BOOT_IMAGE= /proc/cmdline
+[ "$(findmnt -n -o FSTYPE /boot)" = xfs ]
+kam-install status | grep 'KAM starts from /dev/vda'
+kam-install uninstall
+kam-install status | grep 'not installed'
+cmp -n 440 /dev/vda /dev/zero
+[ ! -e /boot/loader ]
+'''
+
 UEFI = r'''
 kam-install install
 kam-install install
@@ -334,7 +362,7 @@ class Machine:
         self.format = 'qcow2'
         self.root = f'PARTUUID={a.root}'
         self.firmware: List[str] = []
-        self.more: List[str] = []
+        self.more: List[Tuple[str, str]] = []  # format and path
 
     def path(self, name: str) -> str:
         return os.path.join(self.dir, name)
@@ -356,10 +384,14 @@ class Machine:
                 ['-drive', f'if=virtio,format={self.format},file={self.disk}']
                 + extra)
 
+    def drives(self) -> List[str]:
+        return [arg for kind, path in self.more for arg in
+                ('-drive', f'if=virtio,format={kind},file={path}')]
+
     def boot(self, name: str, steps: List[str]) -> None:
         run([sys.executable, os.path.join(TOOLS, 'expect_boot.py'),
              self.path(name + '.log'), '300'] + steps + ['--'] +
-            self.command([]))
+            self.command(self.drives()))
 
     def job(self, name: str, script: str, direct: bool = False) -> None:
         """Run a script as root in the system. It must end with 0. direct
@@ -373,8 +405,7 @@ class Machine:
         shutil.copy(self.a.kam, packages)
         volume = self.make_ext4(name + '.img', tree, '32M', 'KAMJOB')
         extra = ['-no-reboot', '-drive', f'if=virtio,format=raw,file={volume}']
-        for disk in self.more:
-            extra += ['-drive', f'if=virtio,format=raw,file={disk}']
+        extra += self.drives()
         self.wait(name, self.command(
             extra + (self.direct_boot() if direct else [])))
 
@@ -443,7 +474,7 @@ def case_refuse(m: Machine) -> None:
     gpt_disk(disks[1], data)
     mbr_disk(disks[2], data, 2048, 0xAA)
     m.job('setup', SETUP, direct=True)
-    m.more = disks + [volume]
+    m.more = [('raw', d) for d in disks + [volume]]
     m.job('refuse', REFUSE)
 
 
@@ -503,9 +534,27 @@ def case_mbr(m: Machine) -> None:
     m.boot('grub', WITH_GRUB)
 
 
+def case_xfs(m: Machine) -> None:
+    """BIOS with /boot on a second disk, on XFS. The computer starts from that
+    disk as soon as KAM is on it."""
+    images = os.path.join(HERE, 'images')
+    with lzma.open(os.path.join(images, 'xfs-empty.img.xz')) as f:
+        volume = f.read()
+    disk = m.path('boot.img')
+    mbr_disk(disk, volume, 2048, 0)
+    m.more = [('raw', disk)]
+    m.job('setup', SETUP + MOVE_BOOT, direct=True)
+    m.job('install', options_line(m) + ON_XFS + HOOKS)
+    m.more = [(m.format, m.disk)]
+    m.disk, m.format = disk, 'raw'
+    m.boot('kam', WITH_KAM)
+    # The machine lost its power there. /boot was not unmounted.
+    m.job('uninstall', OFF_XFS)
+
+
 CASES: Dict[str, Callable[[Machine], None]] = {
-    'mbr': case_mbr, 'bios': case_bios, 'uefi': case_uefi, 'refuse': case_refuse,
-    'secboot': case_secboot}
+    'mbr': case_mbr, 'bios': case_bios, 'xfs': case_xfs, 'uefi': case_uefi,
+    'refuse': case_refuse, 'secboot': case_secboot}
 
 
 def parse_args() -> argparse.Namespace:

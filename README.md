@@ -27,7 +27,7 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   boot password, per-entry initrd/cmdline) merged with a dynamic
   multi-volume scan (own ESP, other disks, data partitions; dedupe
   by volume and path).
-- Files on ext2, ext3 and ext4 partitions as well as on FAT, on UEFI and
+- Files on ext2, ext3, ext4 and XFS partitions as well as on FAT, on UEFI and
   BIOS, symbolic links included.
 - New kernels without a change to `KAM.INI`: the boot entries that Linux
   systems write (Boot Loader Specification) and, on UEFI, unified kernel
@@ -149,8 +149,9 @@ make run-aa64
 | `test-bios-cfgvol`                                                                       | BIOS takes `KAM.INI` from the named volume only                                                                                                                                                                                  |
 | `test-noacpi-aa64`                                                                       | Boot without ACPI tables: the loader writes to no guessed serial port                                                                                                                                                            |
 | `test-secboot-x64`, `test-secboot-aa64`                                                  | Secure Boot: shim, key enrollment, signed files start, unsigned and ELF files do not                                                                                                                                             |
-| `test-fs`                                                                                | Host test: ext2/3/4 images of `mke2fs` in every flavour, compared file by file, and damaged images under AddressSanitizer                                                                                                        |
+| `test-fs`                                                                                | Host test: ext2/3/4 images of `mke2fs` and XFS images that Linux wrote, compared file by file, and damaged images under AddressSanitizer                                                                                         |
 | `test-ext-x64`, `test-ext-aa64`                                                          | Linux from an ext4 partition by UUID and label, through symbolic links                                                                                                                                                           |
+| `test-fsboot-x64`, `test-fsboot-aa64`, `test-bios-fsboot`                                | Linux from an XFS partition; on BIOS also `KAM.INI` with a password from there                                                                                                                                                   |
 | `test-bios-ext`, `test-bios-extpwd`                                                      | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                                                                                                                       |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                         | A new kernel becomes the default without a change to KAM, several initrd files, unified kernel image, entry on a USB stick                                                                                                       |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                      | Change a command line in the menu for one start, also that of a unified kernel image                                                                                                                                             |
@@ -197,8 +198,8 @@ sudo kam-install install
   writes an entry for each kernel in `/boot`. The options come from
   `/etc/kernel/cmdline`, which `kam-install install` fills from the running
   system. After a change of that file run `sudo kam-install entries`.
-- `/boot` must be on a plain ext2, ext3, ext4 or FAT partition. KAM refuses
-  LVM, encryption, XFS and btrfs and changes nothing then.
+- `/boot` must be on a plain ext2, ext3, ext4, XFS or FAT partition. KAM
+  refuses LVM, encryption and btrfs and changes nothing then.
 - UEFI: KAM gets its own directory `EFI/KAM` and becomes the first boot
   entry. The other boot entries stay, the boot menu of the firmware starts
   them.
@@ -281,7 +282,9 @@ path \KAM\VMLINUZ.OLD
   `default saved` makes the last one the default. The countdown then
   starts an older kernel too, until you choose another one.
 - KAM keeps the two in the file `STATE` next to `KAM.INI`. `kam-install`
-  makes that file. KAM never makes it and never changes its size. Without
+  makes that file. KAM never makes it and never changes its size. KAM does
+  not write to XFS, so on a BIOS computer with `/boot` on XFS it does not
+  remember the last entry. On UEFI the file is on the EFI partition. Without
   `kam-install`, make it on Linux in the directory of `KAM.INI`:
 
   ```sh
@@ -324,7 +327,7 @@ path \KAM\VMLINUZ.OLD
   ```
 
   Without that line the files are on the volume of `KAM.INI`. File names
-  on ext2, ext3 and ext4 are case-sensitive.
+  on ext2, ext3, ext4 and XFS are case-sensitive.
 - On UEFI, KAM also lists the `KERNEL.ELF`, `.EFI` and `.ISO` files in the
   root and in `/boot` of ext partitions.
 

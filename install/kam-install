@@ -102,7 +102,7 @@ find_boot() {
     BOOT_UUID=$(mounted UUID /boot)
     b_type=$(mounted FSTYPE /boot)
     case $b_type in
-    ext2 | ext3 | ext4 | vfat) ;;
+    ext2 | ext3 | ext4 | xfs | vfat) ;;
     *) die "/boot is on $b_type, which KAM cannot read" ;;
     esac
     [ "$(mounted TARGET /boot)" = /boot ] && PREFIX= || PREFIX=/boot
@@ -251,8 +251,13 @@ recovery_words() {
 }
 
 # KAM writes the entry that was started last over these bytes. It never makes
-# the file or changes its size.
+# the file or changes its size, and it never writes to XFS: the journal there
+# may hold a newer copy of any block.
 write_memory() { # DIRECTORY
+    [ "$1" != /boot/KAM ] || [ "$(mounted FSTYPE /boot)" != xfs ] || {
+        say "KAM cannot remember the last entry, because /boot is on xfs"
+        return 0
+    }
     [ ! -f "$1/STATE" ] || [ "$(wc -c <"$1/STATE")" -ne 512 ] || return 0
     {
         printf KAMSTATE
