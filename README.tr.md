@@ -116,6 +116,8 @@ piksellerini doğrular.
 | `test-nogop-x64`                        | Ekran kartı olmadan açılış                                                                                                                         |
 | `test-bios-32bit`                       | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
 | `test-bios-badaddr`                     | BIOS; 1MB altına, eşlenen 1GB'ın üstüne veya RAM dışına yerleşen çekirdeği reddeder                                                                |
+| `test-bios-bigmap`                      | Çok fazla girdisi olan bellek haritası BIOS açılışını durdurur                                                                                     |
+| `test-noacpi-aa64`                      | ACPI tabloları olmadan açılış: yükleyici tahmini bir seri porta yazmaz                                                                             |
 | `complexity`                            | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar

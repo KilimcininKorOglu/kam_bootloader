@@ -108,6 +108,8 @@ make run-aa64
 | `test-nogop-x64`                        | Boot without a display adapter                                                                                             |
 | `test-bios-32bit`                       | A CPU without long mode gets a message                                                                                     |
 | `test-bios-badaddr`                     | BIOS refuses kernels below 1MB, above the mapped 1GB or outside RAM                                                        |
+| `test-bios-bigmap`                      | A memory map with too many entries stops the BIOS boot                                                                     |
+| `test-noacpi-aa64`                      | Boot without ACPI tables: the loader writes to no guessed serial port                                                      |
 | `complexity`                            | No function above cyclomatic complexity 10                                                                                 |
 
 Two more targets boot a kernel that you supply. They are not part of
