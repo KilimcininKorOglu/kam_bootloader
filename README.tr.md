@@ -62,7 +62,7 @@ Linux (CI ile aynı):
 ```sh
 sudo apt-get install -y nasm llvm clang lld \
   qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 pipx \
-  osslsigncode zstd
+  osslsigncode xz-utils zstd
 pipx install lizard
 ```
 
