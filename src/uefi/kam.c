@@ -643,13 +643,15 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
     s = kam_load_linux(c, e, &kernel);
     if (KAM_EFI_ERROR(s)) {
         kam_log_status("KAM: Linux kernel", s);
-        return s;
+    } else {
+        kam_log_flush(c->own_root);
+        s = kam_linux_start(c->bs, kernel, e->cmdline, initrd);
+        kam_log("KAM: Linux returned, status ");
+        kam_log_hex(s);
+        kam_log("\n");
     }
-    kam_log_flush(c->own_root);
-    s = kam_linux_start(c->bs, kernel, e->cmdline, initrd);
-    kam_log("KAM: Linux returned, status ");
-    kam_log_hex(s);
-    kam_log("\n");
+    if (initrd)
+        initrd->close(initrd);
     kam_log_flush(c->own_root);
     return s;
 }
