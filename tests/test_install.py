@@ -159,6 +159,14 @@ for round in 1 2; do
         /var/lib/kam/stage2.kam
 done
 [ $now = $at ]
+# KAM is there, but the boot sector from before is lost: nothing to go back to.
+mv /var/lib/kam/mbr.before /root/
+area > /root/disk1
+fails kam-install install
+area > /root/disk2
+cmp /root/disk1 /root/disk2
+[ ! -e /var/lib/kam/mbr.before ]
+mv /root/mbr.before /var/lib/kam/
 '''
 
 UEFI = r'''

@@ -337,9 +337,7 @@ write_mbr() { # DISK FILE-WITH-CODE: keeps the disk signature and the table
 }
 
 save_mbr() { # DISK
-    if bios_active "$1" && [ -f "$SAVED_MBR" ]; then
-        return 0 # the copy is from before KAM
-    fi
+    ! bios_active "$1" || return 0 # the copy is from before KAM
     copy "$TMP/now" "$SAVED_MBR"
 }
 
@@ -349,6 +347,8 @@ plan_bios() {
     b_disk=$(disk_of "$PART")
     [ "$(cat "/sys/block/$b_disk/queue/logical_block_size")" = 512 ] ||
         die "/dev/$b_disk does not have sectors of 512 bytes"
+    ! bios_active "$b_disk" || [ -f "$SAVED_MBR" ] ||
+        die "KAM is in the boot sector of /dev/$b_disk, but $SAVED_MBR, the one from before, is missing. Install the old boot loader (grub-install /dev/$b_disk), then KAM"
     b_count=$(sectors_of "$FILES/stage2.bin")
     find_area "$b_disk"
     b_at=$(find_place "$b_disk" "$b_count")
