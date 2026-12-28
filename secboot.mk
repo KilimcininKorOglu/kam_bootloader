@@ -128,7 +128,7 @@ test-secboot-x64 test-secboot-aa64: test-secboot-%: $(BUILD)/esp_sb_%.img
 	  '$(SB_CER)' '\d\r' '[Enroll MOK]' '\d\r' \
 	  'Enroll the key(s)?' '\d\r' 'Reboot' '\r' \
 	  'Booting 1 in' '' 'KAM-HELLO' -- $(SB_QEMU_$*)
-	$(call sb_boot,$*,unsigned,2,KAM: chainload returned)
+	$(call sb_boot,$*,unsigned,2,not signed with a trusted key)
 	! grep -a -q "KAM-HELLO" $(BUILD)/test_sb_$*_unsigned.log
 	$(call sb_boot,$*,linux,3,KAM-LINUX-OK)
 	$(call sb_boot,$*,elf,4,an ELF kernel cannot be verified)

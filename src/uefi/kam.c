@@ -250,9 +250,18 @@ static kam_status_t kam_read_file(kam_ctx_t *c, const kam_char16 *path,
     return s;
 }
 
+static const char *kam_status_text(kam_status_t s) {
+    if (s == KAM_EFI_NOT_FOUND)
+        return " missing";
+    /* LoadImage gives these for a file that Secure Boot does not trust. */
+    if (s == KAM_EFI_ACCESS_DENIED || s == KAM_EFI_SECURITY_VIOLATION)
+        return " refused, not signed with a trusted key";
+    return " unreadable";
+}
+
 static void kam_log_status(const char *what, kam_status_t s) {
     kam_log(what);
-    kam_log(s == KAM_EFI_NOT_FOUND ? " missing" : " unreadable");
+    kam_log(kam_status_text(s));
     kam_log(", status ");
     kam_log_hex(s);
     kam_log("\n");
