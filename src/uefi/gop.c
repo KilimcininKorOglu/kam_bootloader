@@ -14,11 +14,6 @@
 #define KAM_MIN_W 640u
 #define KAM_MIN_H 480u
 
-typedef struct kam_canvas {
-    kam_u32 *fb;
-    const kam_gop_info_t *info;
-} kam_canvas_t;
-
 static kam_u32 kam_pack(kam_u8 r, kam_u8 g, kam_u8 b, kam_u32 fmt) {
     if (fmt == 1) /* BGRR: byte0 = blue */
         return (kam_u32)b | ((kam_u32)g << 8) | ((kam_u32)r << 16);
@@ -54,7 +49,7 @@ static int kam_set_mode(kam_gop_t *gop) {
     return 0;
 }
 
-static void kam_paint(const kam_canvas_t *c) {
+void kam_gop_paint(const kam_canvas_t *c) {
     kam_u32 w = c->info->w, h = c->info->h, fmt = c->info->fmt;
     kam_u32 white = kam_pack(0xFF, 0xFF, 0xFF, fmt);
     kam_u32 i;
@@ -75,21 +70,14 @@ static void kam_paint(const kam_canvas_t *c) {
     }
 }
 
-int kam_gop_draw(struct kam_boot_services *bs, kam_u32 *w_out,
-                 kam_u32 *h_out) {
+int kam_gop_setup(kam_boot_services_t *bs, kam_canvas_t *c) {
     kam_gop_t *gop = 0;
-    kam_canvas_t c;
 
     if (KAM_EFI_ERROR(bs->locateproto(&KAM_GUID_GOP, 0, (void **)&gop)) ||
         !gop || !gop->mode || !kam_set_mode(gop))
         return 0;
     /* Read the mode again: SetMode changes stride and base. */
-    c.info = gop->mode->info;
-    c.fb = (kam_u32 *)gop->mode->fb_base;
-    if (!kam_mode_ok(c.info) || !c.fb)
-        return 0;
-    kam_paint(&c);
-    *w_out = c.info->w;
-    *h_out = c.info->h;
-    return 1;
+    c->info = gop->mode->info;
+    c->fb = (kam_u32 *)gop->mode->fb_base;
+    return kam_mode_ok(c->info) && c->fb != 0;
 }

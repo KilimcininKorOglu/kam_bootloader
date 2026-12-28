@@ -2,15 +2,20 @@
 #define KAM_GOP_H
 
 /* GOP header art: dark background, orange top bar, white frame and three
- * signal bars. Returns 1 when something was drawn (w/h filled in), 0 when
- * there is no usable graphics mode. */
+ * signal bars. Setup and painting are apart, because the text console
+ * shares the framebuffer: every line of text must come before the art, or
+ * it writes over the picture and scrolls it. */
 
-#include "types.h"
+#include "efi.h"
 
-struct kam_boot_services;
-struct kam_system_table;
+typedef struct kam_canvas {
+    kam_u32 *fb;
+    const kam_gop_info_t *info;
+} kam_canvas_t;
 
-int kam_gop_draw(struct kam_boot_services *bs, kam_u32 *w_out,
-                 kam_u32 *h_out);
+/* Set a usable graphics mode and fill in the canvas. 0 = there is none. */
+int kam_gop_setup(kam_boot_services_t *bs, kam_canvas_t *c);
+
+void kam_gop_paint(const kam_canvas_t *c);
 
 #endif

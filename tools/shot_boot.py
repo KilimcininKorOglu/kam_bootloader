@@ -4,7 +4,7 @@ KAM GOP header pixels. The framebuffer persists after ExitBootServices, so
 the shot can land any time after the header is drawn.
 Usage: shot_boot.py LOG SHOT_AT SECS -- qemu... [args...]
 Asserts: (5,5) orange header, (w-5,h-5) dark background, (25,80) white bar,
-(0,0) white frame. Resolution comes from the serial log 'GOP WxH' line.
+(0,0) white frame, and no pixel in any other color. Resolution comes from the serial log 'GOP WxH' line.
 """
 import json
 import os
@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any, Dict, List, Tuple
 
 # Must match the constants and geometry in src/uefi/gop.c.
 ORANGE = (0xB4, 0x5A, 0x00)
@@ -20,7 +21,8 @@ BG = (0x0A, 0x14, 0x1E)
 WHITE = (0xFF, 0xFF, 0xFF)
 
 
-def qmp(sock_path, cmd, timeout=20):
+def qmp(sock_path: str, cmd: Dict[str, Any],
+        timeout: float = 20) -> Dict[str, Any]:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     s.connect(sock_path)
@@ -37,7 +39,7 @@ def qmp(sock_path, cmd, timeout=20):
     return resp
 
 
-def read_ppm(path):
+def read_ppm(path: str) -> Tuple[int, int, bytes]:
     with open(path, "rb") as f:
         assert f.readline().strip() == b"P6"
         dims = f.readline().split()
@@ -51,12 +53,8 @@ def read_ppm(path):
     return w, h, px
 
 
-def main():
-    log, shot_at, secs = sys.argv[1:4]
-    assert sys.argv[4] == "--"
-    qemu = sys.argv[5:]
-    shot_at = float(shot_at)
-    secs = int(secs)
+def capture(qemu: List[str], log: str, shot_at: float) -> str:
+    """Run QEMU, take a screenshot after shot_at seconds, return its path."""
     sock = log + ".qmp"
     ppm = log + ".ppm"
     for p in (sock, ppm):
@@ -79,18 +77,12 @@ def main():
         proc.kill()
         proc.wait()
     out.close()
+    return ppm
 
-    with open(log, "rb") as f:
-        data = f.read().replace(b"\0", b"")
-    m = re.search(rb"GOP (\d+)x(\d+)", data)
-    if not m:
-        print("FAIL: no GOP mode line (fallback text mode?)")
-        return 1
-    w, h = int(m.group(1)), int(m.group(2))
-    pw, ph, px = read_ppm(ppm)
-    assert (pw, ph) == (w, h), ((pw, ph), (w, h))
 
-    def at(x, y):
+def art_ok(w: int, h: int, px: bytes) -> bool:
+    """Compare the picture with the art, print what differs."""
+    def at(x: int, y: int) -> Tuple[int, int, int]:
         o = (y * w + x) * 3
         return (px[o], px[o + 1], px[o + 2])
 
@@ -103,6 +95,28 @@ def main():
         if got != want:
             ok = False
         print(f"{name} ({x},{y}): got {got} want {want} {status}")
+    art = {bytes(c) for c in (ORANGE, BG, WHITE)}
+    foreign = sum(px[i:i + 3] not in art for i in range(0, len(px), 3))
+    if foreign:
+        ok = False
+        print(f"{foreign} pixels are not part of the art (console text?)")
+    return ok
+
+
+def main() -> int:
+    log, shot_at = sys.argv[1:3]
+    assert sys.argv[4] == "--"
+    ppm = capture(sys.argv[5:], log, float(shot_at))
+    with open(log, "rb") as f:
+        data = f.read().replace(b"\0", b"")
+    m = re.search(rb"GOP (\d+)x(\d+)", data)
+    if not m:
+        print("FAIL: no GOP mode line (fallback text mode?)")
+        return 1
+    w, h = int(m.group(1)), int(m.group(2))
+    pw, ph, px = read_ppm(ppm)
+    assert (pw, ph) == (w, h), ((pw, ph), (w, h))
+    ok = art_ok(w, h, px)
     print("PASS: GOP header pixels verified" if ok else "FAIL: pixel mismatch")
     return 0 if ok else 1
 

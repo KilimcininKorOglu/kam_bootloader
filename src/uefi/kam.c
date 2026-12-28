@@ -472,17 +472,22 @@ static kam_status_t kam_load_elf(kam_ctx_t *c, const kam_char16 *path,
     return KAM_EFI_SUCCESS;
 }
 
-/* On GOP consoles ConOut text shares the framebuffer, so earlier text
- * would dirty the art. After this only direct serial is used. */
+/* The last console lines, then the art over them. The text console shares
+ * the framebuffer, so after this only direct serial is used. */
 static void kam_draw_header(kam_boot_services_t *bs) {
-    kam_u32 gw = 0, gh = 0;
-    if (kam_gop_draw(bs, &gw, &gh)) {
+    kam_canvas_t canvas;
+    int gop = kam_gop_setup(bs, &canvas);
+    if (gop) {
         kam_log("GOP ");
-        kam_log_u64(gw);
+        kam_log_u64(canvas.info->w);
         kam_log("x");
-        kam_log_u64(gh);
+        kam_log_u64(canvas.info->h);
         kam_log("\n");
     }
+    kam_log("KAM: exiting boot services.\n");
+    kam_log_no_conout();
+    if (gop)
+        kam_gop_paint(&canvas);
 }
 
 /* ExitBootServices needs the key of the current map, so GetMemoryMap is
@@ -520,9 +525,6 @@ static kam_status_t kam_boot_elf(kam_ctx_t *c, const kam_char16 *path) {
     if (KAM_EFI_ERROR(s))
         return s;
     kam_draw_header(c->bs);
-
-    kam_log("KAM: exiting boot services.\n");
-    kam_log_no_conout();
     kam_log_flush(c->own_root);
     s = kam_exit_boot(c, &m);
 
