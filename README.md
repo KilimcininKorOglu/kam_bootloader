@@ -183,3 +183,7 @@ itself is never written anywhere.
 
 `.github/workflows/ci.yaml` installs the Linux dependencies above and
 runs `make test-all` on `ubuntu-latest` for every push and pull request.
+
+## License
+
+MIT, see `LICENSE`.

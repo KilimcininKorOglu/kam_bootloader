@@ -192,3 +192,7 @@ açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzla
 `.github/workflows/ci.yaml`, yukarıdaki Linux bağımlılıklarını kurar ve
 her push ve pull request'te `ubuntu-latest` üzerinde `make test-all`
 çalıştırır.
+
+## Lisans
+
+MIT, bkz. `LICENSE`.
