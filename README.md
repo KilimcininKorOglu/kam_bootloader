@@ -150,11 +150,12 @@ cmdline kam-test console=ttyS0
 Generate the password lines with:
 
 ```sh
-python3 tools/mkpasswd.py --password kamboot --salt COST164 --timeout 5
+python3 tools/mkpasswd.py --timeout 5
 ```
 
-Only the salted hash is stored; the password itself is never written
-anywhere.
+The tool asks for the password. Use 1 to 63 ASCII characters: the boot
+prompt takes no others. Only the salted hash is stored; the password
+itself is never written anywhere.
 
 - The password lines work anywhere in the file.
 - A password setting that cannot work (a damaged hash, a misspelled key)

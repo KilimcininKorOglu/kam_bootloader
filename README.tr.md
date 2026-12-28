@@ -159,11 +159,12 @@ cmdline kam-test console=ttyS0
 Parola satırlarını şununla üretin:
 
 ```sh
-python3 tools/mkpasswd.py --password kamboot --salt COST164 --timeout 5
+python3 tools/mkpasswd.py --timeout 5
 ```
 
-Yalnızca tuzlanmış özet saklanır; parolanın kendisi hiçbir yere
-yazılmaz.
+Araç parolayı size sorar. 1 ile 63 arasında ASCII karakter kullanın;
+açılış ekranı başka karakter (örneğin ş, ğ, ı) almaz. Yalnızca tuzlanmış
+özet saklanır; parolanın kendisi hiçbir yere yazılmaz.
 
 - Parola satırları dosyanın her yerinde geçerlidir.
 - Çalışamayacak bir parola ayarı (bozuk özet, yanlış yazılmış anahtar)

@@ -125,5 +125,36 @@ class IsoImageTest(unittest.TestCase):
         self.assertIn('HELLO.TXT lba=22 size=14', listing.stdout)
 
 
+class PasswordTest(unittest.TestCase):
+    """The boot prompt takes ASCII 32-126, at most 63 characters. A password
+    or salt outside that would lock its owner out."""
+
+    def refused(self, *args: str) -> None:
+        r = tool('mkpasswd.py', *args)
+        self.assertNotEqual(r.returncode, 0, args)
+        self.assertEqual(r.stdout, '', args)
+
+    def test_unusable_values_are_refused(self) -> None:
+        for bad in ('', '\u015fifre', 'a' * 64, 'tab\there', 'line\nend'):
+            self.refused('--password', bad, '--salt', 'S')
+            self.refused('--password', 'kamboot', '--salt', bad)
+        self.refused('--password', 'kamboot', '--salt', ' S')
+
+    def test_longest_password_is_accepted(self) -> None:
+        r = tool('mkpasswd.py', '--password', '~' * 63, '--salt', 'b' * 63)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_password_from_stdin(self) -> None:
+        # SHA-256("abc") from FIPS 180-2: salt "a", password "bc".
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, 'tools', 'mkpasswd.py'),
+             '--salt', 'a'],
+            input='bc\n', capture_output=True, text=True, timeout=60,
+            check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('password_hash ba7816bf8f01cfea414140de5dae2223'
+                      'b00361a396177a9cb410ff61f20015ad\n', r.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
