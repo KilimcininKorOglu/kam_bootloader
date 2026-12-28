@@ -3,7 +3,8 @@ OUTPUT_ARCH(i386:x86-64)
 ENTRY(kam_kernel_main)
 SECTIONS
 {
-    . = 0x100000;
+    /* test-bios-badaddr links the kernel elsewhere with --defsym. */
+    . = DEFINED(KAM_BASE) ? KAM_BASE : 0x100000;
     .text : { *(.text*) }
     .rodata : { *(.rodata*) }
     .data : { *(.data*) }

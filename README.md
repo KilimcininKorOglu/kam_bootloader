@@ -107,6 +107,7 @@ make run-aa64
 | `test-otherloader-x64`                  | Default loader (`BOOTX64.EFI`) of another disk                                                                             |
 | `test-nogop-x64`                        | Boot without a display adapter                                                                                             |
 | `test-bios-32bit`                       | A CPU without long mode gets a message                                                                                     |
+| `test-bios-badaddr`                     | BIOS refuses kernels below 1MB, above the mapped 1GB or outside RAM                                                        |
 | `complexity`                            | No function above cyclomatic complexity 10                                                                                 |
 
 Two more targets boot a kernel that you supply. They are not part of

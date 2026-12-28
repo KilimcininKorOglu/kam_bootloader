@@ -115,6 +115,7 @@ piksellerini doğrular.
 | `test-otherloader-x64`                  | Başka bir diskin varsayılan yükleyicisi (`BOOTX64.EFI`)                                                                                            |
 | `test-nogop-x64`                        | Ekran kartı olmadan açılış                                                                                                                         |
 | `test-bios-32bit`                       | 64 bit desteklemeyen işlemcide mesaj gösterilir                                                                                                    |
+| `test-bios-badaddr`                     | BIOS; 1MB altına, eşlenen 1GB'ın üstüne veya RAM dışına yerleşen çekirdeği reddeder                                                                |
 | `complexity`                            | Döngüsel karmaşıklığı 10'u aşan fonksiyon yoktur                                                                                                   |
 
 İki hedef daha, sizin verdiğiniz bir çekirdeği başlatır. Bunlar
