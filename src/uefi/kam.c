@@ -27,13 +27,14 @@
 
 #define KAM_MAP_REQ_MAX (1u << 20) /* 1MB sanity cap on map bytes */
 #define KAM_MAP_SPARE 8192u        /* map growth between read and exit */
-#define KAM_KERNEL_MAX 131072u     /* 128KB file cap */
+#define KAM_FILE_MAX (1u << 30)    /* 1GB sanity cap on file size */
 #define KAM_CONFIG_MAX 8192u
 #define KAM_PW_CHARS 64u
 #define KAM_PW_TRIES 3
 
 static kam_memmap_t kam_map;
-static kam_u8 kam_info_buf[128];
+/* EFI_FILE_INFO: 80 bytes + a name of up to 255 characters. */
+static kam_u64 kam_info_buf[(80 + 256 * 2) / 8];
 static kam_entry_t kam_scanout[KAM_SCAN_MAX];
 static kam_config_t kam_cfg;
 
@@ -242,33 +243,51 @@ static kam_status_t kam_alloc_map(kam_boot_services_t *bs, kam_fw_map_t *m) {
 
 /* ---------------- files ---------------- */
 
-/* Read a whole file (CHAR16 path) into an AllocatePool buffer. */
+/* Read an open file into an AllocatePool buffer of its own size. */
+static kam_status_t kam_read_all(kam_boot_services_t *bs, kam_file_proto_t *f,
+                                 kam_u8 **img_out, kam_usize *size_out) {
+    kam_file_info_t *info = (kam_file_info_t *)kam_info_buf;
+    kam_usize info_size = sizeof(kam_info_buf);
+    kam_usize size, got;
+    kam_status_t s = f->getinfo(f, &KAM_GUID_FILE_INFO, &info_size, info);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    size = info->filesize;
+    if (size > KAM_FILE_MAX)
+        return KAM_EFI_UNSUPPORTED;
+    /* One spare byte: an empty file is readable too. */
+    s = bs->alloc_pool(KAM_EFI_LOADER_DATA, size + 1, (void **)img_out);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    got = size;
+    s = f->read(f, &got, *img_out);
+    if (!KAM_EFI_ERROR(s) && got == size) {
+        *size_out = size;
+        return KAM_EFI_SUCCESS;
+    }
+    kam_free(bs, *img_out);
+    return KAM_EFI_ERROR(s) ? s : KAM_EFI_DEVICE_ERROR;
+}
+
+/* Read a whole file (CHAR16 path). KAM_EFI_NOT_FOUND = no such file. */
 static kam_status_t kam_read_file(kam_ctx_t *c, const kam_char16 *path,
                                   kam_u8 **img_out, kam_usize *size_out) {
     kam_file_proto_t *f = 0;
-    kam_file_info_t *info = (kam_file_info_t *)kam_info_buf;
-    kam_usize info_size = sizeof(kam_info_buf);
-    kam_usize size;
-    kam_u8 *buf = 0;
-    kam_status_t s;
+    kam_status_t s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ,
+                                   0);
+    if (KAM_EFI_ERROR(s))
+        return s;
+    s = kam_read_all(c->bs, f, img_out, size_out);
+    f->close(f);
+    return s;
+}
 
-    s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
-    if (KAM_EFI_ERROR(s) || !f)
-        return KAM_EFI_NOT_FOUND;
-    s = f->getinfo(f, &KAM_GUID_FILE_INFO, &info_size, info);
-    if (KAM_EFI_ERROR(s) || info->filesize == 0 ||
-        info->filesize > KAM_KERNEL_MAX)
-        return KAM_EFI_DEVICE_ERROR;
-    size = (kam_usize)info->filesize;
-    s = c->bs->alloc_pool(KAM_EFI_LOADER_DATA, size, (void **)&buf);
-    if (KAM_EFI_ERROR(s) || !buf)
-        return KAM_EFI_DEVICE_ERROR;
-    s = f->read(f, &size, buf);
-    if (KAM_EFI_ERROR(s) || size != (kam_usize)info->filesize)
-        return KAM_EFI_DEVICE_ERROR;
-    *img_out = buf;
-    *size_out = size;
-    return KAM_EFI_SUCCESS;
+static void kam_log_status(const char *what, kam_status_t s) {
+    kam_log(what);
+    kam_log(s == KAM_EFI_NOT_FOUND ? " missing" : " unreadable");
+    kam_log(", status ");
+    kam_log_hex(s);
+    kam_log("\n");
 }
 
 /* ---------------- password gate ---------------- */
@@ -427,7 +446,7 @@ static kam_status_t kam_load_elf(kam_ctx_t *c, const kam_char16 *path,
     kam_u8 *kimg = 0;
     kam_status_t s = kam_read_file(c, path, &kimg, &ksize);
     if (KAM_EFI_ERROR(s)) {
-        kam_log("KAM: kernel file missing\n");
+        kam_log_status("KAM: kernel file", s);
         return s;
     }
     kam_log("KAM: kernel file bytes: ");
@@ -657,8 +676,10 @@ static kam_status_t kam_boot_linux(kam_ctx_t *c, const kam_entry_t *e) {
  * injection happen inside Windows, out of scope. */
 static int kam_try_open(kam_file_proto_t *root, const kam_char16 *path) {
     kam_file_proto_t *f = 0;
-    kam_status_t s = root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
-    return !KAM_EFI_ERROR(s) && f != 0;
+    if (KAM_EFI_ERROR(root->open(root, &f, path, KAM_EFI_FILE_MODE_READ, 0)))
+        return 0;
+    f->close(f);
+    return 1;
 }
 
 static const kam_char16 KAM_P_MGFW[] = {

@@ -31,15 +31,15 @@ KCFLAGS  := -ffreestanding -nostdlib -fno-stack-protector \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -mno-red-zone -Wall -Wextra -O2 -Iinclude -c
 
-.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-pwd-x64 test-pwddeny-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest check-msvc test-all clean
+.PHONY: all bios bios-img check-uefi uefi-x64 uefi-aa64 kernel-x64 kernel-aa64 hello-x64 hello-aa64 esp testiso run-x64 run-aa64 run-bios test-x64 test-aa64 test-chain-x64 test-chain-aa64 test-iso-x64 test-iso-aa64 test-config-x64 test-config-aa64 test-gop-x64 test-gop-aa64 test-win-x64 test-linux-x64 test-linux-aa64 test-cd-bios test-cd-efi test-usb-bios test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 test-pwd-aa64 test-pwddeny-aa64 test-bios unittest check-msvc test-all clean
 
 # Full matrix in one go (CI entry point). BIOS first (fastest), then
 # host checks, then UEFI x64, then the slower aa64 + media tests.
 test-all: test-bios unittest check-msvc \
   test-x64 test-chain-x64 test-iso-x64 test-config-x64 test-win-x64 \
   test-linux-x64 test-gop-x64 test-cd-bios test-cd-efi test-usb-bios \
-  test-usb-efi test-multivol-x64 test-parts-x64 test-pwd-x64 \
-  test-pwddeny-x64 \
+  test-usb-efi test-multivol-x64 test-parts-x64 test-bigfile-x64 \
+  test-pwd-x64 test-pwddeny-x64 test-pwdbad-x64 \
   test-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64
 	@echo "test-all: full matrix green"
@@ -329,6 +329,26 @@ test-multivol-x64: esp $(BUILD)/esp2.img
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp.img \
 	  -drive format=raw,file=$(BUILD)/esp2.img -nographic -net none
+
+# --- Kernel file with a long name and more than 128KB
+$(BUILD)/kernel-big.elf: $(BUILD)/kernel-x64.elf
+	cp $< $@
+	dd if=/dev/zero bs=1024 count=300 >> $@ 2>/dev/null
+
+$(BUILD)/testcfg-big.ini:
+	@mkdir -p $(BUILD)
+	printf '%s\n' 'timeout 1' '[kernel]' 'label Big Kernel' \
+	  'path \KAM\a-kernel-with-a-really-long-file-name-6.18.2.elf' > $@
+
+$(BUILD)/esp_big.img: uefi-x64 $(BUILD)/kernel-big.elf $(BUILD)/testcfg-big.ini
+	python3 tools/mkesp.py --out $@ --force --x64 $(BUILD)/BOOTX64.EFI --startup-nsh \
+	  --extra $(BUILD)/kernel-big.elf:KAM/a-kernel-with-a-really-long-file-name-6.18.2.elf \
+	  --extra $(BUILD)/testcfg-big.ini:KAM/KAM.INI
+
+test-bigfile-x64: $(BUILD)/esp_big.img
+	python3 tools/drive_boot.py $(BUILD)/test_bigfile_x64.log 40 'KAM-KERNEL-OK' '' 20 -- \
+	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
+	  -drive format=raw,file=$(BUILD)/esp_big.img -nographic -net none
 
 # --- Two-partition image (ESP + data) proving same-disk second volumes
 $(BUILD)/esp_parts.img: uefi-x64 kernel-x64 hello-x64 testiso $(BUILD)/HELLO3X64.EFI
