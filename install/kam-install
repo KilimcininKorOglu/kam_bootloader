@@ -415,6 +415,14 @@ write_memory() { # DIRECTORY
     replace "$1/STATE.new" "$1/STATE"
 }
 
+# KAM writes its log over this file at every start on UEFI. With the full size
+# from the beginning, it never has to allocate space on the EFI partition.
+write_log() { # DIRECTORY
+    [ ! -f "$1/BOOT.LOG" ] || [ "$(wc -c <"$1/BOOT.LOG")" -ne 8192 ] || return 0
+    dd if=/dev/zero bs=8192 count=1 2>/dev/null | tr '\0' '\n' >"$1/BOOT.LOG.new"
+    replace "$1/BOOT.LOG.new" "$1/BOOT.LOG"
+}
+
 write_config() { # DIRECTORY
     mkdir -p "$1"
     write_memory "$1"
@@ -799,6 +807,7 @@ install_uefi() {
     ! secure_boot || make_key
     copy_efi
     write_config "$ESP/KAM"
+    write_log "$ESP/KAM"
     put mode uefi
     [ "$ACTION" != update ] || return 0
     put phase open
@@ -853,7 +862,7 @@ do_uninstall() {
     [ -n "$MODE" ] || die "KAM is not installed"
     "uninstall_$MODE"
     remove_entries
-    rm -f "$STATE" "${ESP:-/boot}/KAM/STATE"
+    rm -f "$STATE" "${ESP:-/boot}/KAM/STATE" "${ESP:-/boot}/KAM/BOOT.LOG"
     say "your settings (KAM.INI, $CMDLINE) and $STATE_DIR stay on the disk"
 }
 

@@ -84,9 +84,11 @@ sb_files = --$(1) $(SHIM)/shim$(1).efi.signed \
 usb-secboot-img: $(BUILD)/usb_secboot.img
 $(BUILD)/usb_secboot.img: $(BUILD)/mbr.bin $(BUILD)/stage2.bin \
   $(BUILD)/kernel-x64.elf $(SHIM)/shimx64.efi.signed $(BUILD)/$(SB_CER) \
-  $(BUILD)/sb_BOOTX64.EFI.signed $(BUILD)/sb_HELLOX64.EFI.signed
+  $(BUILD)/sb_BOOTX64.EFI.signed $(BUILD)/sb_HELLOX64.EFI.signed \
+  $(BUILD)/bootlog.new
 	python3 tools/mkesp.py --out $(BUILD)/esp_usb_sb.img --force --superfloppy \
 	  $(call sb_files,x64,X64) \
+	  --extra $(BUILD)/bootlog.new:KAM/BOOT.LOG \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF
 	python3 tools/mkusb.py --mbr $(BUILD)/mbr.bin --stage2 $(BUILD)/stage2.bin \
 	  --esp $(BUILD)/esp_usb_sb.img --out $@

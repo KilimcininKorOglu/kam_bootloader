@@ -47,8 +47,10 @@ C source builds for both x86_64 and AArch64, plus a BIOS path
   submenu starts each Linux kernel in recovery mode.
 - Colors and a logo for the menu, set in `KAM.INI`. The first row of the menu
   names the version of KAM.
-- An in-memory boot log mirrored to ConOut and flushed to
-  `KAM/BOOT.LOG`. The password gate logs only outcomes, never secrets.
+- An in-memory boot log mirrored to ConOut and, on UEFI, written to
+  `KAM/BOOT.LOG`. The password gate logs only outcomes, never secrets. The
+  file always has 8 KB. KAM makes it once and then only writes over it, so a
+  start allocates no space on the EFI partition.
 
 ## Layout
 
@@ -174,6 +176,7 @@ make run-aa64
 | `test-state-x64`, `test-state-aa64`, `test-bios-state`                                       | The last and the previous entry are marked, `default saved`, recovery entries; on BIOS only the sector of `STATE` changes                                                                                                        |
 | `test-bios-stateext`, `test-bios-statedeny`, `test-statedeny-x64`, `test-statedeny-aa64`     | The same with `STATE` on ext4, checked by `e2fsck`; no write without the password or into another file                                                                                                                           |
 | `test-theme-x64`, `test-theme-aa64`, `test-bios-theme`                                       | The menu has the colors and the logo of `KAM.INI`, checked on a screenshot; a damaged logo is left out                                                                                                                           |
+| `test-bootlog-x64`, `test-bootlog-aa64`                                                      | `BOOT.LOG` keeps its size and its place, a short log leaves no text of a longer one, and the shorter file of an old version grows once                                                                                           |
 | `test-editpwd-x64`, `test-editpwd-aa64`                                                      | The password comes before the editor and counts for one start                                                                                                                                                                    |
 | `test-bios-home`                                                                             | BIOS finds `KAM.INI` in `boot/KAM` of a system without a `/boot` partition                                                                                                                                                       |
 | `test-installed-x64`                                                                         | KAM next to its own shim on the ESP of a Linux system: the menu lists only programs that start another system                                                                                                                    |

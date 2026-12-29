@@ -53,9 +53,11 @@ AArch64 için derlenir; x86 için ek olarak bir BIOS yolu vardır
   her Linux çekirdeğini kurtarma modunda başlatır.
 - Menünün renkleri ve logosu `KAM.INI` dosyasından ayarlanır. Menünün ilk
   satırında KAM'ın sürümü yazar.
-- Bellek içi açılış günlüğü ConOut'a yansıtılır ve `KAM/BOOT.LOG`
+- Bellek içi açılış günlüğü ConOut'a yansıtılır ve UEFI'de `KAM/BOOT.LOG`
   dosyasına yazılır. Parola denetimi yalnızca sonucu günlüğe yazar,
-  parolanın kendisini asla yazmaz.
+  parolanın kendisini asla yazmaz. Dosya her zaman 8 KB'tır. KAM onu bir kez
+  oluşturur, sonra yalnızca içini değiştirir. Bu yüzden açılış, EFI
+  bölümünde yeni yer ayırmaz.
 
 ## Dizin yapısı
 
@@ -183,6 +185,7 @@ piksellerini doğrular.
 | `test-state-x64`, `test-state-aa64`, `test-bios-state`                                       | Son ve önceki girdi işaretlenir, `default saved`, kurtarma girdileri; BIOS'ta yalnızca `STATE` dosyasının sektörü değişir                                                                                           |
 | `test-bios-stateext`, `test-bios-statedeny`, `test-statedeny-x64`, `test-statedeny-aa64`     | Aynısı, `STATE` ext4 üzerindeyken; `e2fsck` ile denetlenir. Parola girilmeden ve başka bir dosyaya yazılmaz                                                                                                         |
 | `test-theme-x64`, `test-theme-aa64`, `test-bios-theme`                                       | Menü, `KAM.INI` içindeki renkleri ve logoyu gösterir, ekran görüntüsüyle denetlenir; bozuk logo gösterilmez                                                                                                         |
+| `test-bootlog-x64`, `test-bootlog-aa64`                                                      | `BOOT.LOG` dosyasının boyutu ve yeri değişmez, kısa günlükte eski uzun günlükten yazı kalmaz, eski sürümün kısa dosyası bir kez büyür                                                                               |
 | `test-editpwd-x64`, `test-editpwd-aa64`                                                      | Parola düzenleyiciden önce sorulur ve tek açılış için geçerlidir                                                                                                                                                    |
 | `test-bios-home`                                                                             | BIOS, `/boot` bölümü olmayan sistemde `KAM.INI` dosyasını `boot/KAM` içinde bulur                                                                                                                                   |
 | `test-installed-x64`                                                                         | KAM, Linux kurulu bir diskin ESP'sinde kendi shim'inin yanında: menüde yalnızca başka sistem başlatan programlar görünür                                                                                            |

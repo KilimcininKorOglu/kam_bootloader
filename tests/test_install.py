@@ -122,6 +122,7 @@ cmp /root/now /root/start
 [ ! -e /boot/efi/EFI/KAM ]
 [ ! -e /boot/KAM/STATE ]
 [ ! -e /boot/efi/KAM/STATE ]
+[ ! -e /boot/efi/KAM/BOOT.LOG ]
 [ -s /etc/kernel/cmdline ]
 '''
 NO_ENTRY = 'efibootmgr > /root/efi\nfails grep KAM /root/efi\n'
@@ -334,7 +335,10 @@ kam-install update
 rm -rf /boot/efi/KAM
 mkdir -p /boot/efi/KAM
 printf 'timeout 5\n' > /boot/efi/KAM/KAM.INI
+printf 'the log of KAM 0.4\n' > /boot/efi/KAM/BOOT.LOG
 kam-install install
+[ "$(wc -c < /boot/efi/KAM/BOOT.LOG)" = 8192 ]
+fails grep 0.4 /boot/efi/KAM/BOOT.LOG
 kam-install install
 [ "$(grep -c unlock /boot/efi/KAM/KAM.INI)" = 1 ]
 [ "$(sed -n /keyboard/p /boot/efi/KAM/KAM.INI)" = 'keyboard trq' ]

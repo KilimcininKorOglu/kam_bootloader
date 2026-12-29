@@ -9,6 +9,7 @@
 
 #include "types.h"
 
+/* Also the size of the file. install/kam-install and logtest.mk make it. */
 #define KAM_LOG_SIZE 8192u
 
 struct kam_system_table;

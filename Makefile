@@ -60,6 +60,7 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-bios-linux test-bios-badlinux \
   test-state-x64 test-state-aa64 test-bios-state test-bios-stateext \
   test-bios-statedeny test-statedeny-x64 test-statedeny-aa64 \
+  test-bootlog-x64 test-bootlog-aa64 \
   test-theme-x64 test-theme-aa64 test-bios-theme \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-luks-x64 test-luks-aa64 test-bios-luks \
@@ -201,6 +202,7 @@ test-x64: esp
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
 	python3 tools/fatread.py $(BUILD)/esp.img KAM/BOOT.LOG | grep -q "exiting boot services"
+	python3 tests/log_check.py $(BUILD)/esp.img
 
 # Several tests boot from esp.img. QEMU is killed at the end of a test, which
 # can cut a write of the firmware and damage the FAT for the next test. So a
@@ -721,8 +723,9 @@ test-cd-efi: $(BUILD)/cd.iso
 	  -drive file=$(BUILD)/cd.iso,media=cdrom -nographic -net none
 
 # --- Bootable USB stick (MBR + stage2 + one FAT volume for BIOS and UEFI)
-$(BUILD)/esp_usb.img: uefi-x64 kernel-x64 hello-x64
+$(BUILD)/esp_usb.img: uefi-x64 kernel-x64 hello-x64 $(BUILD)/bootlog.new
 	python3 tools/mkesp.py --out $@ --force --superfloppy --x64 $(BUILD)/BOOTX64.EFI \
+	  --extra $(BUILD)/bootlog.new:KAM/BOOT.LOG \
 	  --extra $(BUILD)/kernel-x64.elf:KAM/KERNEL.ELF \
 	  --extra $(BUILD)/HELLOX64.EFI:KAM/HELLO.EFI
 
@@ -1030,6 +1033,7 @@ include blstest.mk
 include edittest.mk
 include insttest.mk
 include statetest.mk
+include logtest.mk
 include isotest.mk
 include winiso.mk
 include themetest.mk

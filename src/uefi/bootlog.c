@@ -30,9 +30,8 @@ void kam_log_conout(const char *s) {
 static const kam_char16 KAM_LOG_PATH[] = {
     '\\', 'K', 'A', 'M', '\\', 'B', 'O', 'O', 'T', '.', 'L', 'O', 'G', 0};
 
-#define KAM_EFI_FILE_MODE_RW (1u | 2u)
-#define KAM_EFI_FILE_MODE_RW_CREATE \
-    (KAM_EFI_FILE_MODE_RW | ((kam_u64)1u << 63))
+/* Read, write, and create the file when it is missing. */
+#define KAM_EFI_FILE_MODE_RW_CREATE (1u | 2u | ((kam_u64)1u << 63))
 
 void kam_log(const char *s) {
     const char *p = s;
@@ -74,17 +73,18 @@ void kam_log_hex(kam_u64 v) {
     }
 }
 
-/* Write the whole buffer to a fresh file. Close flushes it. */
+/* Write over the file, always with its full size: the volume then allocates
+ * nothing that a power cut could leave half done. Only a file that is
+ * missing or shorter gets new space, once. Empty lines cover the text of a
+ * longer log from before. Close flushes the file. */
 static kam_status_t kam_log_write(kam_file_proto_t *root) {
     kam_file_proto_t *f = 0;
-    kam_usize size = kam_log_len;
+    kam_usize size = KAM_LOG_SIZE;
+    kam_usize i;
     kam_status_t s, closed;
 
-    /* Delete any previous log so a shorter boot leaves no tail. The
-     * handle needs write access; Delete closes it in every case. */
-    if (!KAM_EFI_ERROR(root->open(root, &f, KAM_LOG_PATH,
-                                  KAM_EFI_FILE_MODE_RW, 0)))
-        f->del(f);
+    for (i = kam_log_len; i < KAM_LOG_SIZE; i++)
+        kam_log_buf[i] = '\n';
     s = root->open(root, &f, KAM_LOG_PATH, KAM_EFI_FILE_MODE_RW_CREATE, 0);
     if (KAM_EFI_ERROR(s))
         return s;
