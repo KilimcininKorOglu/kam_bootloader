@@ -743,7 +743,7 @@ test-usb-efi: $(BUILD)/usb.img
 	  -device qemu-xhci -device usb-storage,drive=U -nographic -net none
 
 test-gop-x64: esp
-	python3 tools/shot_boot.py $(BUILD)/test_gop_x64.log 12 40 -- \
+	python3 tools/shot_boot.py $(BUILD)/test_gop_x64.log 40 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
 
@@ -752,7 +752,7 @@ test-gop-aa64: uefi-aa64 kernel-aa64 hello-aa64 testiso
 	  --extra $(BUILD)/kernel-aa64.elf:KAM/KERNEL.ELF \
 	  --extra $(BUILD)/HELLOAA64.EFI:KAM/HELLO.EFI \
 	  --extra $(BUILD)/test.iso:KAM/TEST.ISO
-	python3 tools/shot_boot.py $(BUILD)/test_gop_aa64.log 45 90 -- \
+	python3 tools/shot_boot.py $(BUILD)/test_gop_aa64.log 90 -- \
 	  qemu-system-aarch64 -M virt -cpu cortex-a72 -bios $(QEMU_AA64_FW) \
 	  -drive format=raw,file=$(BUILD)/esp_aa64.img -nographic -net none -device ramfb
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """shot_boot.py: boot QEMU, screenshot the display over QMP, and assert the
 KAM GOP header pixels. The framebuffer persists after ExitBootServices, so
-the shot can land any time after the header is drawn.
-Usage: shot_boot.py LOG SHOT_AT SECS -- qemu... [args...]
+the shot is taken when the kernel reports, or after SECS.
+Usage: shot_boot.py LOG SECS -- qemu... [args...]
 Asserts: (5,5) orange header, (w-5,h-5) dark background, (25,80) white bar,
 (0,0) white frame, and no pixel in any other color. Resolution comes from the serial log 'GOP WxH' line.
 """
@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Tuple
 ORANGE = (0xB4, 0x5A, 0x00)
 BG = (0x0A, 0x14, 0x1E)
 WHITE = (0xFF, 0xFF, 0xFF)
+KERNEL_OK = b"KAM-KERNEL-OK"  # the kernel starts after the header is drawn
 
 
 def qmp(sock_path: str, cmd: Dict[str, Any],
@@ -53,8 +54,20 @@ def read_ppm(path: str) -> Tuple[int, int, bytes]:
     return w, h, px
 
 
-def capture(qemu: List[str], log: str, shot_at: float) -> str:
-    """Run QEMU, take a screenshot after shot_at seconds, return its path."""
+def wait_for(log: str, marker: bytes, secs: float) -> None:
+    """Return when marker is in the log, or after secs. No marker: secs."""
+    end = time.time() + secs
+    while time.time() < end:
+        time.sleep(0.2)
+        with open(log, "rb") as f:
+            if marker and marker in f.read():
+                return
+
+
+def capture(qemu: List[str], log: str, secs: float,
+            marker: bytes = b"") -> str:
+    """Run QEMU, take a screenshot when marker is in the log or after secs,
+    return its path."""
     sock = log + ".qmp"
     ppm = log + ".ppm"
     for p in (sock, ppm):
@@ -68,7 +81,7 @@ def capture(qemu: List[str], log: str, shot_at: float) -> str:
                             stdin=subprocess.DEVNULL, stdout=out,
                             stderr=subprocess.STDOUT)
     try:
-        time.sleep(shot_at)
+        wait_for(log, marker, secs)
         resp = qmp(sock, {"execute": "screendump",
                           "arguments": {"filename": ppm, "format": "ppm"}})
         assert "return" in resp, resp
@@ -104,9 +117,9 @@ def art_ok(w: int, h: int, px: bytes) -> bool:
 
 
 def main() -> int:
-    log, shot_at = sys.argv[1:3]
-    assert sys.argv[4] == "--"
-    ppm = capture(sys.argv[5:], log, float(shot_at))
+    log, secs = sys.argv[1:3]
+    assert sys.argv[3] == "--"
+    ppm = capture(sys.argv[4:], log, float(secs), KERNEL_OK)
     with open(log, "rb") as f:
         data = f.read().replace(b"\0", b"")
     m = re.search(rb"GOP (\d+)x(\d+)", data)
