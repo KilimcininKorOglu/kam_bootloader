@@ -294,19 +294,48 @@ for edit in 's/aes-xts-plain64/serpent-xts-plain64/' 's/sha256/whirlpool/'; do
 done
 '''
 BIOS_LUKS = r'''
+printf 'XKBLAYOUT="tr"\nXKBVARIANT=""\n' > /etc/default/keyboard
 kam-install install > /root/out
 cat /root/out
+grep 'with the keyboard layout trq' /root/out
+[ "$(head -n 1 /boot/KAM/KAM.INI)" = 'keyboard trq' ]
 grep 'because /boot is encrypted' /root/out
 kam-install status | grep 'KAM starts from /dev/vdc'
 [ -s /boot/KAM/KAM.INI ]
 [ ! -e /boot/KAM/STATE ]
 '''
 UEFI_LUKS = r'''
+# LAYOUT VARIANT LINE: what Linux has, and what KAM.INI gets from it.
+keyboard() {
+    rm -rf /boot/efi/KAM
+    printf 'XKBMODEL="pc105"\nXKBLAYOUT="%s"\nXKBVARIANT="%s"\n' "$1" "$2" \
+        > /etc/default/keyboard
+    kam-install install > /root/out
+    [ "$(sed -n /keyboard/p /boot/efi/KAM/KAM.INI)" = "$3" ]
+}
+keyboard us '' 'keyboard us'
+keyboard tr f 'keyboard trf'
+keyboard gb '' 'keyboard uk'
+keyboard fr,us latin9, 'keyboard fr'
+keyboard de nodeadkeys 'keyboard de-nodeadkeys'
+keyboard es '' 'keyboard es'
+keyboard us dvorak ''
+grep 'does not know the keyboard layout us-dvorak' /root/out
+rm /etc/default/keyboard
+printf 'KEYMAP=de-latin1\n' > /etc/vconsole.conf
+rm -rf /boot/efi/KAM
+kam-install install
+[ "$(sed -n /keyboard/p /boot/efi/KAM/KAM.INI)" = 'keyboard de' ]
+printf 'XKBLAYOUT=tr\n' > /etc/default/keyboard
+kam-install update
+[ "$(sed -n /keyboard/p /boot/efi/KAM/KAM.INI)" = 'keyboard de' ]
+rm -rf /boot/efi/KAM
 mkdir -p /boot/efi/KAM
 printf 'timeout 5\n' > /boot/efi/KAM/KAM.INI
 kam-install install
 kam-install install
 [ "$(grep -c unlock /boot/efi/KAM/KAM.INI)" = 1 ]
+[ "$(sed -n /keyboard/p /boot/efi/KAM/KAM.INI)" = 'keyboard trq' ]
 [ "$(head -n 1 /boot/efi/KAM/KAM.INI)" = \
     'unlock 00000006-c0de-424a-9c4b-faec4434d234' ]
 [ -s /boot/efi/KAM/STATE ]
@@ -412,6 +441,9 @@ echo "GRUBS=$(ls /boot/efi/EFI/*/grubx64.efi | grep -vc EFI/KAM)"
 CONFIRM = ['Press any key', r'\r', 'Enroll MOK', r'\d\r', 'Continue', r'\d\r',
            'Enroll the key(s)?', r'\d\r', 'Password', r'kamtest\r', 'Reboot',
            r'\r', 'GRUB', '', 'login:']
+# On BIOS a serial line counts as a keyboard: with the Turkish layout the key
+# of ' is the one with i.
+ASKED_TRQ = ['Keyboard: Turkish Q', r"f'rst pass\r", 'disk: open', '']
 ASKED = ['Passphrase for my disk', r'first pass\r', 'disk: open', '']
 WITH_KAM = ['Booting 1 in', '', 'login:']
 WITH_GRUB = ['GRUB', '', 'login:']
@@ -551,7 +583,7 @@ class Machine:
             at = wait_for(proc, log, text.encode(), at, time.time() + LIMIT)
             if at < 0:
                 raise Failed(f'no "{text}" in {log}')
-            send(proc, keys_of(keys))
+            send(proc, keys_of(keys), log)
 
     def wait(self, name: str, command: List[str],
              asked: Sequence[str]) -> None:
@@ -709,7 +741,7 @@ def case_lvm(m: Machine) -> None:
 
 def case_luks(m: Machine) -> None:
     second_disk(m, 'luks-empty.img.xz', OPEN_LUKS, ON_LUKS + BIOS_LUKS, '',
-                ASKED)
+                ASKED_TRQ)
 
 
 def luks_uefi(m: Machine, setup: str, check: str) -> None:

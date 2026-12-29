@@ -9,6 +9,7 @@
  *   recovery single nomodeset  # options of the recovery entries
  *   unlock 0c5e...             # UUID of an encrypted disk: ask for its
  *                              # passphrase before the menu
+ *   keyboard trq   # layout for passwords, see third_party/xkeyboard-config
  *   background #102040         # colors and logo, see theme.h
  *   password_salt <text>
  *   password_hash <64 hex>  # SHA-256(salt + password), gates booting
@@ -65,6 +66,7 @@ typedef struct kam_config {
     char recovery[KAM_RECOVERY_CHARS];
     char unlock[KAM_UNLOCK_MAX][KAM_UUID_CHARS];
     kam_usize unlocks;
+    kam_u32 keyboard; /* see kam_keymap_find, 0 = not set */
     kam_theme_t theme;
     int has_pw;
     int pw_error;

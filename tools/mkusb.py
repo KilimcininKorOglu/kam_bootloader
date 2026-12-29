@@ -16,7 +16,7 @@ stage2.bin gets a BIOS boot partition of its own:
 BIOS and UEFI read the same volume: UEFI starts EFI/BOOT/BOOTX64.EFI from
 it, the BIOS path reads KAM/KAM.INI and the kernels.
 Usage: mkusb.py --mbr mbr.bin --stage2 stage2.bin --esp esp.img --out usb.img
-                [--gpt] [--config-volume UUID-OR-LABEL]
+                [--gpt] [--config-volume UUID-OR-LABEL] [--keyboard LAYOUT]
 esp.img is a plain FAT volume: mkesp.py --superfloppy.
 """
 import argparse
@@ -33,6 +33,7 @@ STAGE2_LBA_AT = 432  # in mbr.asm
 MBR_CODE = 440  # the disk signature follows
 VOLUME_AT = 2048 - 64  # in stage2.asm
 VOLUME_BYTES = 64
+KEYBOARD_BYTES = 16  # before the volume
 GPT_ENTRIES = 128
 GPT_TAIL = 33  # sectors of the copy
 TYPE_BIOS_BOOT = '21686148-6449-6E6F-744E-656564454649'
@@ -134,6 +135,15 @@ def with_volume(stage2: bytes, name: str) -> bytes:
             stage2[VOLUME_AT + VOLUME_BYTES:])
 
 
+def with_keyboard(stage2: bytes, name: str) -> bytes:
+    """The keyboard layout for a passphrase that comes before KAM.INI."""
+    raw = name.encode("ascii")
+    if len(raw) >= KEYBOARD_BYTES:
+        raise ValueError("the name of the keyboard layout is too long")
+    at = VOLUME_AT - KEYBOARD_BYTES
+    return stage2[:at] + raw.ljust(KEYBOARD_BYTES, b"\0") + stage2[VOLUME_AT:]
+
+
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mbr", required=True)
@@ -145,6 +155,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--config-volume", default="",
                     help="UUID or label: the BIOS path reads KAM.INI from "
                     "this volume and no other")
+    ap.add_argument("--keyboard", default="",
+                    help="keyboard layout of the BIOS path, as in KAM.INI")
     return ap.parse_args()
 
 
@@ -157,6 +169,8 @@ def main() -> int:
         return 1
     if a.config_volume:
         stage2 = with_volume(stage2, a.config_volume)
+    if a.keyboard:
+        stage2 = with_keyboard(stage2, a.keyboard)
     img = (build_gpt if a.gpt else build_mbr)(mbr, stage2, esp)
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     with open(a.out, "wb") as f:

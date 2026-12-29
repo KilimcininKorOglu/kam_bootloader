@@ -11,6 +11,7 @@
 #include "kam/raw_serial.h"
 #include "kam/scan.h"
 #include "kam/iso.h"
+#include "kam/keys.h"
 #include "kam/config.h"
 #include "kam/edit.h"
 #include "kam/gop.h"
@@ -46,6 +47,7 @@ static kam_memmap_t kam_map;
 /* EFI_FILE_INFO: 80 bytes + a name of up to 255 characters. */
 static kam_u64 kam_info_buf[(80 + 256 * 2) / 8];
 static kam_config_t kam_cfg;
+static kam_keymap_t kam_keyboard;
 
 /* What every boot path needs from efi_main. */
 typedef struct kam_ctx {
@@ -254,7 +256,7 @@ static void kam_log_status(const char *what, kam_status_t s) {
     kam_log("\n");
 }
 
-/* ---------------- encrypted disks ---------------- */
+/* ---------------- prompts ---------------- */
 
 static void kam_ask_print(void *ctx, const char *text) {
     (void)ctx;
@@ -267,16 +269,11 @@ static void kam_ask_star(void *ctx) {
     kam_log_conout("*");
 }
 
-static kam_u32 kam_ask_key(void *ctx) {
-    kam_system_table_t *st = (kam_system_table_t *)ctx;
-    for (;;) {
-        kam_key_t key;
-        if (st->con_in->read_key(st->con_in, &key) != KAM_EFI_SUCCESS)
-            st->boot->stall(50000);
-        else
-            return key.scan == KAM_SCAN_ESC ? KAM_KEY_ESC : key.unicode;
-    }
+static void kam_ask_key(void *ctx, kam_press_t *p) {
+    kam_keys_wait((kam_system_table_t *)ctx, p);
 }
+
+/* ---------------- encrypted disks ---------------- */
 
 static void *kam_mem_get(void *ctx, kam_u64 bytes) {
     void *p = 0;
@@ -294,7 +291,8 @@ static void kam_mem_put(void *ctx, void *at, kam_u64 bytes) {
 /* 1 = the disk is open now. */
 static int kam_unlock_disk(kam_ctx_t *c, kam_luks_t *l) {
     kam_mem_t mem = {kam_mem_get, kam_mem_put, c->bs};
-    kam_asker_t a = {c->st, kam_ask_print, kam_ask_star, kam_ask_key, &mem};
+    kam_asker_t a = {c->st, kam_ask_print, kam_ask_star,
+                     kam_ask_key, &kam_keyboard, &mem};
     if (!kam_has_input(c->st)) {
         kam_log("KAM: no input for a passphrase\n");
         return 0;
@@ -352,41 +350,17 @@ static void kam_add_unlocks(void) {
 
 /* ---------------- password gate ---------------- */
 
-/* Read one password line with '*' echo. Returns its length. */
-static kam_usize kam_read_password(kam_system_table_t *st, char *pw) {
-    kam_usize len = 0;
-    for (;;) {
-        kam_key_t key;
-        if (st->con_in->read_key(st->con_in, &key) != KAM_EFI_SUCCESS) {
-            st->boot->stall(50000);
-            continue;
-        }
-        if (key.unicode == '\r')
-            return len;
-        if (kam_password_key_in(pw, &len, key.unicode))
-            kam_log_conout("*");
-    }
-}
-
 /* Boot password gate: 3 tries, then halt (returning would fall through
  * to the next firmware boot option). */
 static void kam_password_gate(kam_system_table_t *st) {
-    int tries;
+    kam_asker_t a = {st, kam_ask_print, kam_ask_star, kam_ask_key,
+                     &kam_keyboard, 0};
     if (!kam_cfg.has_pw)
         return;
     if (!kam_has_input(st))
         kam_stop("KAM: no input for password, halting.\n");
-    for (tries = 0; tries < KAM_PW_TRIES; tries++) {
-        char pw[KAM_PW_CHARS];
-        int ok;
-        kam_log("Password: ");
-        ok = kam_password_ok(&kam_cfg, pw, kam_read_password(st, pw));
-        kam_wipe(pw, sizeof(pw));
-        kam_log("\n");
-        if (ok)
-            return;
-        kam_log("KAM: wrong password\n");
-    }
+    if (kam_password_ask(&kam_cfg, &a))
+        return;
     kam_stop("KAM: access denied\n");
 }
 
@@ -1219,6 +1193,7 @@ static kam_status_t kam_run(kam_ctx_t *c) {
     kam_entry_t e;
     kam_win_probe(c->root);
     kam_load_config(c);
+    kam_keymap_use(&kam_keyboard, kam_cfg.keyboard);
     kam_load_theme(c);
     config = kam_list_here(&kam_cfg.list);
     kam_fsdrv_install(c->bs);

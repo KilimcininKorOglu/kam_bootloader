@@ -130,7 +130,7 @@ make run-aa64
 | `test-isoboot-x64`                                                                           | The loader inside an ISO starts from the RAM disk                                                                                                                                                                                |
 | `test-isobig-x64`                                                                            | An ISO larger than the free RAM gets a message                                                                                                                                                                                   |
 | `test-live-x64`, `test-live-aa64`, `test-livefat-x64`, `test-livefat-aa64`, `test-bios-live` | A Linux live system on an ISO file: its menu, default entry, editor and password, the ISO on ext4 and on FAT                                                                                                                     |
-| `test-winiso`, `test-winiso-x64`, `test-winiso-aa64`, `test-bios-winiso`                     | The setup disc of Windows on an ISO file: the changed `boot.wim` checked with wimlib, the start from NTFS, the refusal on ext4, FAT and BIOS                                                                                       |
+| `test-winiso`, `test-winiso-x64`, `test-winiso-aa64`, `test-bios-winiso`                     | The setup disc of Windows on an ISO file: the changed `boot.wim` checked with wimlib, the start from NTFS, the refusal on ext4, FAT and BIOS                                                                                     |
 | `test-config-x64`, `test-config-aa64`                                                        | `KAM.INI` labels, timeout, default entry                                                                                                                                                                                         |
 | `test-win-x64`                                                                               | Windows layout detection                                                                                                                                                                                                         |
 | `test-linux-x64`, `test-linux-aa64`                                                          | Linux entry: command line and initrd reach the kernel                                                                                                                                                                            |
@@ -167,6 +167,7 @@ make run-aa64
 | `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                    | A boot entry inside a btrfs subvolume is found without `KAM.INI`                                                                                                                                                                 |
 | `test-twodisks-x64`, `test-twodisks-aa64`, `test-bios-twodisks`                              | Linux from a btrfs volume in stripes over two disks (BIOS: two partitions)                                                                                                                                                       |
 | `test-luks-x64`, `test-luks-aa64`, `test-bios-luks`                                          | Kernels from an encrypted disk: right and wrong passphrase, disk opened from the menu, no key left in the memory of the guest after the kernel took over                                                                         |
+| `test-keys-x64`, `test-keys-aa64`, `test-bios-keys`                                          | Passphrase and password on a Turkish keyboard, with keys pressed by their place: line in `KAM.INI`, Tab, AltGr, Caps Lock                                                                                                        |
 | `test-bios-ext`, `test-bios-extpwd`                                                          | BIOS: kernel, `KAM.INI` and password from an ext partition                                                                                                                                                                       |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                             | A new kernel becomes the default without a change to KAM, several initrd files, unified kernel image, entry on a USB stick                                                                                                       |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                          | Change a command line in the menu for one start, also that of a unified kernel image                                                                                                                                             |
@@ -324,6 +325,31 @@ path \KAM\VMLINUZ.OLD
   systems, nobody gets in. Set one with `sudo passwd root` before you need
   it. On Ubuntu `kam-install` writes `recovery nomodeset` instead, which opens
   the recovery menu of Ubuntu.
+- `keyboard` names the keyboard layout for the password of the menu and for
+  the passphrase of an encrypted disk. Put it above the first `[...]` line:
+
+  ```ini
+  keyboard trq
+  ```
+
+  | Line                  | Layout                  |
+  |-----------------------|-------------------------|
+  | `us`                  | US, also without a line |
+  | `trq`, `trf`          | Turkish Q, Turkish F    |
+  | `uk`                  | UK                      |
+  | `de`, `de-nodeadkeys` | German                  |
+  | `fr`, `fr-nodeadkeys` | French                  |
+  | `es`, `es-nodeadkeys` | Spanish                 |
+
+  `kam-install` takes the layout from Linux and writes the line, except when
+  one is there. The prompt shows the layout, and Tab changes it for this
+  start. The editor of the command line keeps the US layout.
+- UEFI firmware does not report every key. There, type digits on the row above
+  the letters, not on the number block. The key beside the left Shift key
+  (`<` and `>` on many keyboards) does nothing. Tab to the US layout has both
+  characters.
+- On a serial line, UEFI takes the characters as they come. On BIOS a serial
+  line counts as a US keyboard, so press Tab until the layout is US.
 - Colors and a logo for the menu, above the first `[...]` line:
 
   ```ini
@@ -435,8 +461,10 @@ Argon2i or Argon2id. KAM reads from such a disk and never writes to it.
 - When KAM on a BIOS computer finds no `KAM.INI` outside of the encrypted
   disks, it asks for the passphrase at once.
 - Linux asks for the passphrase again. KAM does not hand it over.
-- The keyboard has the US layout at this place, whatever Linux uses. On BIOS
-  only ASCII characters work.
+- The prompt shows the keyboard layout, and Tab changes it. See `keyboard` in
+  the part about `KAM.INI`. When `KAM.INI` itself is on the encrypted disk of
+  a BIOS computer, `kam-install` writes the layout into the boot code. Run
+  `kam-install install` again after a change.
 - With the usual settings of LUKS2, KAM needs up to 1 GB of free RAM and some
   seconds for each key slot to check a passphrase (3 seconds on an Apple M1
   Max). `cryptsetup luksConvertKey` can lower the costs of a key slot.
@@ -555,7 +583,7 @@ A second job builds the packages and installs the `.deb` and the `.rpm`.
 ## License
 
 MIT, see `LICENSE`. The directory `third_party` holds parts of zstd
-(BSD-3-Clause), zlib (zlib licence), BearSSL (MIT) and Monocypher
-(BSD-2-Clause), each with its own `LICENSE`.
+(BSD-3-Clause), zlib (zlib licence), BearSSL (MIT), Monocypher
+(BSD-2-Clause) and the keyboard layouts of xkeyboard-config (MIT), each with its own `LICENSE`.
 `make licenses` writes the licence texts of all foreign code in a release to
 `build/THIRD_PARTY_LICENSES.txt`. The packages hold that file.

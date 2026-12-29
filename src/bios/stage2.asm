@@ -2,8 +2,8 @@
 ; 16-bit real mode -> A20 -> E820 map -> protected mode -> paging ->
 ; 64-bit long mode -> call kam_load_main (C code at 0x8800).
 ; bios_call64 goes the whole way back for one BIOS interrupt.
-; nasm -f bin, padded to exactly 2048 bytes (TIMES). The last 64 are for
-; the name of the KAM.INI volume, see KAM_CONFIG_VOLUME.
+; nasm -f bin, padded to exactly 2048 bytes (TIMES). The last 80 are for
+; a keyboard layout and the name of the KAM.INI volume, see KAM_CONFIG_*.
 ; Fixed addresses mirror include/kam/bios_addrs.h.
 
 CPU X86-64
@@ -465,5 +465,6 @@ msg_a20:    db 'A20 OK', 10, 0
 msg_e820:   db 'E820 done', 10, 0
 msg_long:   db 'Entering long mode', 10, 0
 
-TIMES 2048 - 64 - ($ - $$) db 0
+TIMES 2048 - 80 - ($ - $$) db 0
+config_keyboard: times 16 db 0 ; as in KAM.INI, empty = US
 config_volume: times 64 db 0 ; UUID or label, empty = search

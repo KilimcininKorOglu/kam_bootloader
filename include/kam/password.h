@@ -5,6 +5,7 @@
  * refuses values outside these limits. */
 
 #include "types.h"
+#include "asker.h"
 #include "config.h"
 #include "sha256.h"
 
@@ -37,5 +38,8 @@ static inline int kam_password_ok(const kam_config_t *cfg, const char *pw,
     kam_wipe(salted, sizeof(salted));
     return kam_ct_eq(digest, cfg->pw_hash, 32);
 }
+
+/* Ask for the password of KAM.INI. 0 = every try was wrong. */
+int kam_password_ask(const kam_config_t *cfg, const kam_asker_t *a);
 
 #endif

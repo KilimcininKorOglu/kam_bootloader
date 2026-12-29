@@ -42,15 +42,13 @@ int kam_passphrase_key(kam_passphrase_t *p, kam_u32 key) {
     return 1;
 }
 
-/* 0 = the user gave up. */
-static int kam_passphrase_read(kam_passphrase_t *p, const kam_asker_t *a) {
+/* The key that ended the line: Enter, Esc or Tab. */
+static kam_u32 kam_passphrase_read(kam_passphrase_t *p, const kam_asker_t *a) {
     p->n = 0;
     for (;;) {
-        kam_u32 key = a->key(a->ctx);
-        if (key == KAM_KEY_ENTER)
-            return 1;
-        if (key == KAM_KEY_ESC)
-            return 0;
+        kam_u32 key = kam_asker_key(a);
+        if (key == KAM_KEY_ENTER || key == KAM_KEY_ESC || key == KAM_KEY_TAB)
+            return key;
         if (kam_passphrase_key(p, key))
             a->star(a->ctx);
     }
@@ -83,17 +81,28 @@ static int kam_same_uuid(const char *a, const char *b) {
 
 /* ---------------- opening ---------------- */
 
+/* 0 = the user gave up. A new layout starts the line again, because what is
+ * there was typed with the old one. */
+static int kam_passphrase_ask(kam_passphrase_t *p, const kam_luks_t *l,
+                              const kam_asker_t *a) {
+    kam_u32 key;
+    do {
+        kam_asker_layout(a);
+        a->print(a->ctx, "Passphrase for ");
+        kam_print_name(l, a);
+        a->print(a->ctx, " (Esc: skip): ");
+        key = kam_passphrase_read(p, a);
+        a->print(a->ctx, "\n");
+    } while (key == KAM_KEY_TAB);
+    return key == KAM_KEY_ENTER;
+}
+
 int kam_unlock_ask(kam_luks_t *l, const kam_asker_t *a) {
     static kam_passphrase_t p;
     kam_luks_status_t s = KAM_LUKS_WRONG;
     int tries;
     for (tries = 0; tries < KAM_UNLOCK_TRIES && s == KAM_LUKS_WRONG; tries++) {
-        int typed;
-        a->print(a->ctx, "Passphrase for ");
-        kam_print_name(l, a);
-        a->print(a->ctx, " (Esc: skip): ");
-        typed = kam_passphrase_read(&p, a);
-        a->print(a->ctx, "\n");
+        int typed = kam_passphrase_ask(&p, l, a);
         if (typed) {
             a->print(a->ctx, "KAM: opening the disk, please wait\n");
             s = kam_luks_unlock(l, p.text, p.n, a->mem);

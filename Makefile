@@ -63,6 +63,7 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-theme-x64 test-theme-aa64 test-bios-theme \
   test-bls-x64 test-bls-aa64 test-bios-bls \
   test-luks-x64 test-luks-aa64 test-bios-luks \
+  test-keys-x64 test-keys-aa64 test-bios-keys \
   test-edit-x64 test-edit-aa64 test-editpwd-x64 test-editpwd-aa64 \
   test-bios-edit test-installed-x64 \
   test-secboot-x64 test-secboot-aa64
@@ -132,9 +133,9 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_AA64) $(CFLAGS) $< -o $@
 
-UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk cdrom windows secure \
+UEFI_MODULES := kam scan screen keys iso gop linux bootlog ramdisk cdrom windows secure \
                 config entries menu sha256 fsdriver fs blk part lvm ext xfs btrfs \
-                unpack json crypt luks unlock fat findbls bls version pe edit recovery state remember mem \
+                unpack json crypt luks unlock password keymap fat findbls bls version pe edit recovery state remember mem \
                 theme bmp paint ntfs exfat iso9660 udf lzx winiso grublex grubcfg isolive
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o) $(THIRD_X64)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o) $(THIRD_AA64)
@@ -508,18 +509,24 @@ $(BUILD)/unit_unlock: tests/unit_unlock.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADE
 	cc $(CORE_LINK) tests/unit_unlock.c -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
+$(BUILD)/unit_keymap: tests/unit_keymap.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
+	@mkdir -p $(BUILD)
+	cc $(CORE_LINK) tests/unit_keymap.c -o $@ \
+	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+
 $(BUILD)/unit_grubcfg: tests/unit_grubcfg.c $(CORE_SRCS) $(THIRD_HOST) $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	cc $(CORE_LINK) tests/unit_grubcfg.c -o $@ \
 	  -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 
 unittest: testiso esp $(BUILD)/unittest $(BUILD)/unit_bls $(BUILD)/unit_state \
-  $(BUILD)/unit_theme $(BUILD)/unit_unlock $(BUILD)/unit_grubcfg
+  $(BUILD)/unit_theme $(BUILD)/unit_unlock $(BUILD)/unit_keymap $(BUILD)/unit_grubcfg
 	./$(BUILD)/unittest
 	./$(BUILD)/unit_bls
 	./$(BUILD)/unit_state
 	./$(BUILD)/unit_theme
 	./$(BUILD)/unit_unlock
+	./$(BUILD)/unit_keymap
 	./$(BUILD)/unit_grubcfg
 	python3 tests/test_tools.py
 	python3 tools/mkesp.py --out $(BUILD)/ut.img --force --sectors 8192 --x64 /dev/null \
@@ -778,7 +785,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 # --- BIOS stage2: trampoline (nasm, fixed 2KB) + core loader (fixed 0x8800)
 # + main program (position independent)
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
-               entries menu sha256 fs blk part lvm ext xfs btrfs unpack json crypt luks unlock fat findbls bls \
+               entries menu sha256 fs blk part lvm ext xfs btrfs unpack json crypt luks unlock password keymap fat findbls bls \
                version \
                edit recovery state remember mem theme crypts ntfs exfat iso9660 udf grublex grubcfg isolive) $(THIRD_BIOS)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
@@ -1015,6 +1022,7 @@ test-bios-32bit: bios-img
 include secboot.mk
 include fstest.mk
 include lukstest.mk
+include keytest.mk
 include blstest.mk
 include edittest.mk
 include insttest.mk

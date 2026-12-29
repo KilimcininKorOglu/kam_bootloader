@@ -33,6 +33,7 @@
 
 static kam_disk_t kam_disk;
 static kam_config_t kam_cfg;
+static kam_keymap_t kam_keyboard;
 static kam_u8 kam_sector[KAM_CD_SECTOR * KAM_SECTOR];
 static kam_u8 kam_ini[KAM_CONFIG_MAX];
 static kam_u64 kam_top; /* free RAM for kernels ends here: this program */
@@ -266,11 +267,11 @@ static int kam_mount_cd(void) {
     return 0;
 }
 
-static kam_u32 kam_key(void);
+static const kam_asker_t *kam_asker(void);
 
 /* 1 = the disk is open, and what is inside is known. */
 static int kam_unlock_disk(kam_luks_t *l) {
-    if (!kam_crypts_ask(l, kam_puts, kam_key, kam_map(), kam_top))
+    if (!kam_crypts_ask(l, kam_asker(), kam_map(), kam_top))
         return 0;
     kam_luks_blk(&kam_picked.blk, l);
     kam_add_part(&kam_picked.blk);
@@ -473,15 +474,21 @@ static kam_u32 kam_key_of(kam_u32 ax) {
     return scan < KAM_SCAN_KEYS ? kam_scan_keys[scan] : 0;
 }
 
-/* The next key, 0 when none waits. */
-static kam_u32 kam_key(void) {
-    kam_bios_regs_t r = {0x0100, 0, 0, 0, 0, 0, 0};
+/* int 16h result of the next key, 0 when none waits. The functions for
+ * enhanced keyboards tell the "/" of the number block from the other one. */
+static kam_u32 kam_key_ax(void) {
+    kam_bios_regs_t r = {0x1100, 0, 0, 0, 0, 0, 0};
     kam_disk.call(&r, 0x16);
     if (r.flags & KAM_FLAG_ZF)
         return 0;
-    r.eax = 0;
+    r.eax = 0x1000;
     kam_disk.call(&r, 0x16);
-    return kam_key_of(r.eax);
+    return r.eax & 0xFFFFu;
+}
+
+/* The next key, 0 when none waits. */
+static kam_u32 kam_key(void) {
+    return kam_key_of(kam_key_ax());
 }
 
 static kam_u8 kam_rtc(kam_u8 reg) {
@@ -654,32 +661,66 @@ static const char *kam_iso_menu(kam_entry_t *e) {
 
 /* ---------------- password ---------------- */
 
-static kam_usize kam_read_password(char *pw) {
-    kam_usize len = 0;
-    for (;;) {
-        kam_u32 key = kam_key();
-        if (key == '\r')
-            return len;
-        if (kam_password_key_in(pw, &len, key))
-            kam_puts("*");
-    }
+/* Scan codes of AltGr with the keys 1 to =, which are 2 to 13 alone. */
+#define KAM_ALT_DIGIT 0x78u
+#define KAM_ALT_DIGITS 12u
+
+static kam_u8 kam_key_mods(void) {
+    kam_bios_regs_t r = {0x0200, 0, 0, 0, 0, 0, 0};
+    kam_disk.call(&r, 0x16);
+    return (kam_u8)((r.eax & 0x03u ? KAM_MOD_SHIFT : 0) |
+                    (r.eax & 0x40u ? KAM_MOD_CAPS : 0));
 }
 
-/* 3 tries, then halt. */
-static void kam_password_gate(void) {
-    int tries;
-    for (tries = 0; kam_cfg.has_pw && tries < KAM_PW_TRIES; tries++) {
-        char pw[KAM_PW_CHARS];
-        int ok;
-        kam_puts("Password: ");
-        ok = kam_password_ok(&kam_cfg, pw, kam_read_password(pw));
-        kam_wipe(pw, sizeof(pw));
-        kam_putc('\n');
-        if (ok)
-            return;
-        kam_puts("KAM: wrong password\n");
+static void kam_ask_print(void *ctx, const char *text) {
+    (void)ctx;
+    kam_puts(text);
+}
+
+static void kam_ask_star(void *ctx) {
+    (void)ctx;
+    kam_puts("*");
+}
+
+/* A letter or a digit without a character was typed with AltGr. The bytes
+ * above ASCII mean something else in each BIOS: only the key counts. */
+static void kam_ask_key(void *ctx, kam_press_t *p) {
+    kam_u32 ax, code;
+    (void)ctx;
+    while ((ax = kam_key_ax()) == 0) {
     }
-    if (kam_cfg.has_pw)
+    code = ax >> 8;
+    p->key = kam_key_of(ax);
+    if (p->key > 0x7Fu && p->key < 0x100u)
+        p->key = 0;
+    p->mods = kam_key_mods();
+    if ((ax & 0xFFu) == 0)
+        p->mods |= KAM_MOD_ALTGR;
+    if (code - KAM_ALT_DIGIT < KAM_ALT_DIGITS)
+        code -= KAM_ALT_DIGIT - 2u;
+    p->code = (kam_u8)code;
+}
+
+static const kam_asker_t *kam_asker(void) {
+    static kam_asker_t a;
+    a.print = kam_ask_print;
+    a.star = kam_ask_star;
+    a.key = kam_ask_key;
+    a.map = &kam_keyboard;
+    return &a;
+}
+
+/* The installer writes it into the boot code, because KAM.INI may be on an
+ * encrypted disk. */
+static void kam_boot_keyboard(const char *name) {
+    kam_text_t t = {(const kam_u8 *)name, 0};
+    while (name[t.n])
+        t.n++;
+    kam_keymap_use(&kam_keyboard, kam_keymap_find(t));
+}
+
+static void kam_password_gate(void) {
+    if (kam_cfg.has_pw && !kam_password_ask(&kam_cfg, kam_asker()))
         kam_halt("KAM: access denied\n");
 }
 
@@ -805,8 +846,10 @@ kam_bios_main(const kam_handoff_t *hand) {
     kam_cons_init();
     kam_puts("KAM BIOS stage2\n");
     kam_print_e820(kam_map());
+    kam_boot_keyboard(hand->config_keyboard);
     kam_open_volume(hand);
     kam_load_config();
+    kam_keymap_use(&kam_keyboard, kam_cfg.keyboard);
     config = kam_list_here(&kam_cfg.list);
     kam_unlock_first();
     kam_build_list(config);

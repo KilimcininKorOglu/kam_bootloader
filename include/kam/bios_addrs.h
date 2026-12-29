@@ -20,6 +20,7 @@
 #define KAM_DAP_BASE       0x600u
 #define KAM_E820_BASE      0x5000u
 #define KAM_MBR_STAGE2_LBA 0x7DB0u     /* u64, offset 432 of the MBR */
+#define KAM_CONFIG_KEYBOARD 0x87B0u    /* text, before the next one */
 #define KAM_CONFIG_VOLUME  0x87C0u     /* text, the end of stage2.asm */
 #define KAM_STAGE2_SECTORS 32u         /* the main program follows */
 #define KAM_DISK_BUF       0x20000u

@@ -29,6 +29,7 @@ SHIM_VAR=/sys/firmware/efi/efivars/MokListRT-605dab50-e046-4300-abb6-3dd810dd8b2
 
 MBR_CODE=440      # the disk signature and the partition table follow
 STAGE2_LBA_AT=432 # in mbr.bin
+KEYBOARD_AT=1968  # in stage2.bin, 16 bytes
 VOLUME_AT=1984    # in stage2.bin, 64 bytes
 KEEP_FREE=1024    # sectors left to the boot loader that was there before
 SEARCH=8192       # sectors looked at for a free place
@@ -422,13 +423,76 @@ write_config() { # DIRECTORY
             'timeout 5' "recovery $(recovery_words)" >"$1/KAM.INI.new"
         replace "$1/KAM.INI.new" "$1/KAM.INI"
     }
+    write_keyboard "$1"
     [ -z "$LOCKED" ] || write_unlock "$1"
+}
+
+setting() { # FILE NAME: its value in a file of NAME="value" lines
+    [ ! -f "$1" ] ||
+        sed -n "s/^[[:space:]]*$2=[\"']\{0,1\}\([A-Za-z0-9_,-]*\).*/\1/p" "$1" |
+        tail -n 1
+}
+
+# The keyboard layout that Linux uses for the passphrase, or nothing. The
+# first of several layouts is the one after the start.
+linux_keyboard() {
+    k_file=/etc/default/keyboard
+    k_name=$(setting $k_file XKBLAYOUT)
+    k_name=${k_name%%,*}
+    k_variant=$(setting $k_file XKBVARIANT)
+    k_variant=${k_variant%%,*}
+    if [ -z "$k_name" ]; then
+        setting /etc/vconsole.conf KEYMAP
+    else
+        echo "$k_name${k_variant:+-$k_variant}"
+    fi
+}
+
+# The name that KAM has for a layout of Linux, or nothing. Those that differ
+# only in rare characters count as the same.
+kam_keyboard() { # LAYOUT
+    case $1 in
+    us) echo us ;;
+    tr | trq | tr_q-latin5) echo trq ;;
+    tr-f | trf | tr_f-latin5) echo trf ;;
+    gb | uk) echo uk ;;
+    de | de-latin1) echo de ;;
+    de-nodeadkeys | de-latin1-nodeadkeys) echo de-nodeadkeys ;;
+    fr | fr-latin1 | fr-latin9 | fr-oss | fr-oss_latin9) echo fr ;;
+    fr-nodeadkeys | fr-latin9_nodeadkeys | fr-oss_nodeadkeys)
+        echo fr-nodeadkeys
+        ;;
+    es | es-winkeys) echo es ;;
+    es-nodeadkeys) echo es-nodeadkeys ;;
+    esac
+}
+
+ini_keyboard() { # DIRECTORY: the layout in KAM.INI, or nothing
+    awk 'tolower($1) == "keyboard" { print tolower($2); exit }' "$1/KAM.INI"
+}
+
+# The user may have written another layout there: that line stays.
+write_keyboard() { # DIRECTORY, sets KEYBOARD
+    KEYBOARD=$(ini_keyboard "$1")
+    [ -z "$KEYBOARD" ] || return 0
+    k_linux=$(linux_keyboard)
+    [ -n "$k_linux" ] || return 0
+    KEYBOARD=$(kam_keyboard "$k_linux")
+    [ -n "$KEYBOARD" ] || {
+        say "KAM does not know the keyboard layout $k_linux. It asks for passwords with the US layout, and Tab changes it"
+        return 0
+    }
+    {
+        printf '%s\n' "keyboard $KEYBOARD"
+        cat "$1/KAM.INI"
+    } >"$1/KAM.INI.new"
+    replace "$1/KAM.INI.new" "$1/KAM.INI"
 }
 
 # The disk of /boot must be open before the menu, or no kernel is in there.
 # KAM asks by itself when its settings are on that disk.
 write_unlock() { # DIRECTORY
-    say "KAM asks for the passphrase of the encrypted disk at every start, with the US keyboard layout. Linux asks for it again"
+    say "KAM asks for the passphrase of the encrypted disk at every start, with the keyboard layout ${KEYBOARD:-us}. Linux asks for it again"
     [ "$1" != /boot/KAM ] && [ "$ACTION" = install ] || return 0
     for w_part in $LOCKED; do
         w_uuid=$(cryptsetup luksUUID "/dev/$w_part")
@@ -553,14 +617,16 @@ plan_bios() {
 }
 
 install_bios() {
+    write_config /boot/KAM
     cp "$FILES/stage2.bin" "$TMP/stage2"
+    printf %.15s "$KEYBOARD" |
+        dd of="$TMP/stage2" bs=1 seek=$KEYBOARD_AT conv=notrunc 2>/dev/null
     printf %s "$BOOT_UUID" |
         dd of="$TMP/stage2" bs=1 seek=$VOLUME_AT conv=notrunc 2>/dev/null
     cp "$FILES/mbr.bin" "$TMP/mbr.kam"
     little_endian "$b_at" |
         dd of="$TMP/mbr.kam" bs=1 seek=$STAGE2_LBA_AT conv=notrunc 2>/dev/null
 
-    write_config /boot/KAM
     save_mbr "$b_disk"
     b_old=$(get stage2) b_old_count=$(get stage2_count)
     [ "$(saved_disk)" = "$b_disk" ] && [ "$b_old" != "$b_at" ] || b_old=

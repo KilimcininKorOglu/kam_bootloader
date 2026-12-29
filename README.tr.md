@@ -139,7 +139,7 @@ piksellerini doğrular.
 | `test-isoboot-x64`                                                                           | ISO içindeki yükleyici RAM diskten başlar                                                                                                                                                                           |
 | `test-isobig-x64`                                                                            | Boş RAM'den büyük ISO için mesaj gösterilir                                                                                                                                                                         |
 | `test-live-x64`, `test-live-aa64`, `test-livefat-x64`, `test-livefat-aa64`, `test-bios-live` | ISO dosyasındaki canlı Linux sistemi: menüsü, varsayılan girdisi, satır düzenleme ve parola; ISO ext4'te ve FAT'te                                                                                                  |
-| `test-winiso`, `test-winiso-x64`, `test-winiso-aa64`, `test-bios-winiso`                     | ISO dosyasındaki Windows kurulumu: değişen `boot.wim` wimlib ile denetlenir, NTFS'ten açılış, ext4'te, FAT'te ve BIOS'ta ret                                                                                                |
+| `test-winiso`, `test-winiso-x64`, `test-winiso-aa64`, `test-bios-winiso`                     | ISO dosyasındaki Windows kurulumu: değişen `boot.wim` wimlib ile denetlenir, NTFS'ten açılış, ext4'te, FAT'te ve BIOS'ta ret                                                                                        |
 | `test-config-x64`, `test-config-aa64`                                                        | `KAM.INI` etiketleri, zaman aşımı, varsayılan girdi                                                                                                                                                                 |
 | `test-win-x64`                                                                               | Windows yerleşim tespiti                                                                                                                                                                                            |
 | `test-linux-x64`, `test-linux-aa64`                                                          | Linux girişi: komut satırı ve initrd çekirdeğe ulaşır                                                                                                                                                               |
@@ -176,6 +176,7 @@ piksellerini doğrular.
 | `test-subvol-x64`, `test-subvol-aa64`, `test-bios-subvol`                                    | Btrfs alt birimindeki açılış girdisi `KAM.INI` olmadan bulunur                                                                                                                                                      |
 | `test-twodisks-x64`, `test-twodisks-aa64`, `test-bios-twodisks`                              | İki diske şeritlenmiş btrfs biriminden Linux açılışı (BIOS'ta iki bölüm)                                                                                                                                            |
 | `test-luks-x64`, `test-luks-aa64`, `test-bios-luks`                                          | Şifreli diskten çekirdek açılışı: doğru ve yanlış parola, menüden açılan disk; çekirdek devraldıktan sonra bellekte anahtar kalmaz                                                                                  |
+| `test-keys-x64`, `test-keys-aa64`, `test-bios-keys`                                          | Türkçe klavyede disk ve menü parolası, tuşlara yerlerine göre basılır: `KAM.INI` satırı, Tab, AltGr, Caps Lock                                                                                                      |
 | `test-bios-ext`, `test-bios-extpwd`                                                          | BIOS: çekirdek, `KAM.INI` ve parola ext bölümünden okunur                                                                                                                                                           |
 | `test-bls-x64`, `test-bls-aa64`, `test-bios-bls`                                             | Yeni çekirdek KAM ayarı değişmeden varsayılan olur, birden çok initrd dosyası, tek dosyalık çekirdek, USB bellekteki girdi                                                                                          |
 | `test-edit-x64`, `test-edit-aa64`, `test-bios-edit`                                          | Menüde komut satırını tek açılış için değiştirme, tek dosyalık çekirdeğinki dahil                                                                                                                                   |
@@ -343,6 +344,31 @@ path \KAM\VMLINUZ.OLD
   `sudo passwd root` ile bir parola belirleyin. Ubuntu'da `kam-install` bunun
   yerine `recovery nomodeset` yazar. Bu seçenek Ubuntu'nun kendi kurtarma
   menüsünü açar.
+- `keyboard` satırı, menü parolasında ve şifreli disk parolasında kullanılacak
+  klavye düzenini belirler. İlk `[...]` satırının üstüne yazılır:
+
+  ```ini
+  keyboard trq
+  ```
+
+  | Satır                 | Düzen                  |
+  |-----------------------|------------------------|
+  | `us`                  | ABD, satır yoksa da bu |
+  | `trq`, `trf`          | Türkçe Q, Türkçe F     |
+  | `uk`                  | İngiltere              |
+  | `de`, `de-nodeadkeys` | Almanca                |
+  | `fr`, `fr-nodeadkeys` | Fransızca              |
+  | `es`, `es-nodeadkeys` | İspanyolca             |
+
+  `kam-install` düzeni Linux'tan alır ve bu satırı yazar. Satır zaten varsa
+  ona dokunmaz. Parola ekranı düzeni gösterir, Tab tuşu düzeni o açılış için
+  değiştirir. Komut satırı düzenleyicisi ABD düzenini kullanır.
+- UEFI firmware'i her tuşu bildirmez. UEFI'de rakamları sayı tuş takımından
+  değil, harflerin üstündeki sıradan yazın. Sol Shift tuşunun yanındaki tuş
+  (birçok klavyede `<` ve `>`) çalışmaz. Bu iki karakter için Tab ile ABD
+  düzenine geçin.
+- UEFI, seri hattan gelen karakterleri olduğu gibi alır. BIOS'ta seri hat ABD
+  klavyesi sayılır. Bu yüzden Tab ile ABD düzenine geçin.
 - Menünün renkleri ve logosu, ilk `[...]` satırının üstüne yazılır:
 
   ```ini
@@ -459,9 +485,11 @@ onlara yazmaz.
 - BIOS'lu bir bilgisayarda `KAM.INI` yalnızca şifreli bir diskteyse KAM
   parolayı hemen sorar.
 - Linux parolayı bir kez daha sorar. KAM parolayı Linux'a aktarmaz.
-- Linux'ta hangi klavye düzenini kullanırsanız kullanın, burada ABD (US)
-  klavye düzeni geçerlidir. BIOS'ta yalnızca ASCII karakterler çalışır, ş veya
-  ğ gibi harfler çalışmaz.
+- Parola ekranı klavye düzenini gösterir, Tab tuşu düzeni değiştirir.
+  Ayrıntılar `KAM.INI` bölümündeki `keyboard` maddesindedir. BIOS'lu bir
+  bilgisayarda `KAM.INI` şifreli diskteyse `kam-install` düzeni açılış koduna
+  yazar. Düzeni değiştirdikten sonra `kam-install install` komutunu yeniden
+  çalıştırın.
 - LUKS2'nin olağan ayarlarında KAM, parolayı denetlemek için 1 GB'a kadar boş
   RAM ve her anahtar yuvası (key slot) için birkaç saniye ister (Apple M1
   Max'te 3 saniye). `cryptsetup luksConvertKey` komutu bu maliyeti
@@ -583,7 +611,7 @@ her push ve pull request'te `ubuntu-latest` üzerinde `make test-all`
 
 MIT, bkz. `LICENSE`. `third_party` dizininde zstd (BSD-3-Clause), zlib
 (zlib lisansı), BearSSL (MIT) ve Monocypher (BSD-2-Clause) kütüphanelerinin
-parçaları bulunur. Her birinin kendi `LICENSE`
+parçaları ile xkeyboard-config'in (MIT) klavye düzenleri bulunur. Her birinin kendi `LICENSE`
 dosyası vardır. `make licenses`, bir sürümdeki tüm üçüncü taraf kodların lisans
 metinlerini `build/THIRD_PARTY_LICENSES.txt` dosyasına yazar. Paketler bu
 dosyayı içerir.

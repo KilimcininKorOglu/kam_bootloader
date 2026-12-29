@@ -26,6 +26,8 @@ typedef struct kam_handoff {
     kam_u32 drive;
     const char *config_volume; /* UUID or label of the volume with KAM.INI,
                                   empty = search for it */
+    const char *config_keyboard; /* its layout, for a passphrase that comes
+                                    before KAM.INI. empty = US */
     kam_u64 base;              /* the program is here, up to the end of the
                                   RAM it was put in */
 } kam_handoff_t;

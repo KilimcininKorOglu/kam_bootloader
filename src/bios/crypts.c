@@ -2,7 +2,6 @@
 
 #include "kam/bios_crypts.h"
 #include "kam/bios_addrs.h"
-#include "kam/menu.h" /* keys */
 #include "kam/unlock.h"
 
 static kam_luks_t kam_crypts[KAM_CRYPTS_MAX];
@@ -53,29 +52,9 @@ void kam_crypts_wipe(void) {
 /* ---------------- passphrase ---------------- */
 
 typedef struct kam_crypts_job {
-    void (*print)(const char *text);
-    kam_u32 (*key)(void);
     const kam_memmap_t *map;
     kam_u64 top;
 } kam_crypts_job_t;
-
-static void kam_job_print(void *ctx, const char *text) {
-    ((const kam_crypts_job_t *)ctx)->print(text);
-}
-
-static void kam_job_star(void *ctx) {
-    ((const kam_crypts_job_t *)ctx)->print("*");
-}
-
-/* The BIOS knows one byte for a character, and the bytes above ASCII mean
- * something else on each keyboard: they are left out. */
-static kam_u32 kam_job_key(void *ctx) {
-    kam_u32 key;
-    do {
-        key = ((const kam_crypts_job_t *)ctx)->key();
-    } while (key == 0 || key > 0x7F);
-    return key;
-}
 
 /* Only one piece is in use at a time, and nothing else lives there yet. */
 static void *kam_job_get(void *ctx, kam_u64 bytes) {
@@ -91,23 +70,16 @@ static void kam_job_put(void *ctx, void *at, kam_u64 bytes) {
     (void)bytes;
 }
 
-int kam_crypts_ask(kam_luks_t *l, void (*print)(const char *text),
-                   kam_u32 (*key)(void), const kam_memmap_t *map,
-                   kam_u64 top) {
+int kam_crypts_ask(kam_luks_t *l, const kam_asker_t *asker,
+                   const kam_memmap_t *map, kam_u64 top) {
     kam_crypts_job_t j;
     kam_mem_t mem;
-    kam_asker_t a;
-    j.print = print;
-    j.key = key;
+    kam_asker_t a = *asker;
     j.map = map;
     j.top = top;
     mem.get = kam_job_get;
     mem.put = kam_job_put;
     mem.ctx = &j;
-    a.ctx = &j;
-    a.print = kam_job_print;
-    a.star = kam_job_star;
-    a.key = kam_job_key;
     a.mem = &mem;
     return kam_unlock_ask(l, &a);
 }

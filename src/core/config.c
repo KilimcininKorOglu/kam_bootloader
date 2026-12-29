@@ -2,6 +2,7 @@
  * Fills the config struct: entries with a non-empty path survive. */
 
 #include "kam/config.h"
+#include "kam/keymap.h"
 #include "kam/text.h"
 
 #define KAM_TIMEOUT_DEFAULT 5u
@@ -133,7 +134,10 @@ static void kam_unlock_key(kam_config_t *cfg, kam_text_t val) {
 }
 
 static void kam_look_key(kam_config_t *cfg, kam_text_t key, kam_text_t val) {
-    if (kam_word_eq(key, "logo")) {
+    if (kam_word_eq(key, "keyboard")) {
+        cfg->keyboard = kam_keymap_find(val);
+        cfg->list.skipped += cfg->keyboard == 0;
+    } else if (kam_word_eq(key, "logo")) {
         kam_set_path(&cfg->list, &cfg->theme.logo, val);
         cfg->theme.used |= cfg->theme.logo != 0;
     } else if (kam_theme_key(&cfg->theme, key, val) == KAM_THEME_BAD) {

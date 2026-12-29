@@ -201,6 +201,43 @@ class UsbImageTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path('usb.img')))
 
 
+class BootTextTest(unittest.TestCase):
+    """The texts that mkusb.py puts at the end of the first 2KB of stage2:
+    16 bytes for the keyboard, then 64 for the volume (bios_addrs.h)."""
+
+    def build(self, *options: str) -> 'subprocess.CompletedProcess[str]':
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {}
+            for name, data in (('mbr', bytes(510) + b'\x55\xaa'),
+                               ('stage2', b'\xee' * 4096)):
+                paths[name] = os.path.join(tmp, name)
+                with open(paths[name], 'wb') as f:
+                    f.write(data)
+            esp, out = os.path.join(tmp, 'esp'), os.path.join(tmp, 'out')
+            r = tool('mkesp.py', '--out', esp, '--superfloppy',
+                     '--sectors', '8192', '--extra',
+                     f'{paths["mbr"]}:A.BIN')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = tool('mkusb.py', '--mbr', paths['mbr'], '--stage2',
+                     paths['stage2'], '--esp', esp, '--out', out, *options)
+            if r.returncode == 0:
+                with open(out, 'rb') as f:
+                    self.stage2 = f.read()[SECTOR:SECTOR + 4096]
+            return r
+
+    def test_keyboard(self) -> None:
+        self.assertEqual(self.build('--keyboard', 'trq').returncode, 0)
+        self.assertEqual(self.stage2, b'\xee' * 1968 + b'trq'.ljust(16, b'\0') +
+                         b'\xee' * 2112)
+        self.assertEqual(self.build('--keyboard', 'de-nodeadkeys',
+                                    '--config-volume', 'x').returncode, 0)
+        self.assertEqual(self.stage2[1968:2048],
+                         b'de-nodeadkeys\0\0\0' + b'x'.ljust(64, b'\0'))
+
+    def test_too_long(self) -> None:
+        self.assertNotEqual(self.build('--keyboard', 'k' * 16).returncode, 0)
+
+
 class PasswordTest(unittest.TestCase):
     """The boot prompt takes ASCII 32-126, at most 63 characters. A password
     or salt outside that would lock its owner out."""

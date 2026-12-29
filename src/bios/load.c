@@ -91,6 +91,7 @@ kam_load_main(kam_bios_call_fn call, kam_u32 drive) {
     kam_hand.call = call;
     kam_hand.drive = drive;
     kam_hand.config_volume = (const char *)KAM_CONFIG_VOLUME;
+    kam_hand.config_keyboard = (const char *)KAM_CONFIG_KEYBOARD;
     kam_hand.base = base;
     ((kam_core_fn)(base + sizeof(*h)))(&kam_hand);
 }
