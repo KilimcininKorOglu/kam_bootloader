@@ -48,6 +48,15 @@ kam_fs_t *kam_fsdrv_iso(kam_boot_services_t *bs, kam_handle_t host,
                         kam_file_proto_t *f, kam_handle_t *dev);
 void kam_fsdrv_iso_close(kam_boot_services_t *bs);
 
+/* Read sectors of an open file, for kam_blk_init. */
+int kam_file_sectors(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf);
+kam_u64 kam_file_bytes(kam_file_proto_t *f);
+
+/* 1 = NTFS or exFAT, which Windows can read. FAT is not possible: its driver in
+ * the firmware locks itself while it reads the volume on the CD drive, and the
+ * drive would need this driver for the file. */
+int kam_fsdrv_windows(kam_boot_services_t *bs, kam_handle_t dev);
+
 /* The volume with this UUID or label, on any disk. 0 = none. */
 kam_handle_t kam_fsdrv_find(kam_boot_services_t *bs, const char *want);
 

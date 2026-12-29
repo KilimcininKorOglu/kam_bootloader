@@ -20,6 +20,7 @@
 #include "kam/elf.h"
 #include "kam/fs.h"
 #include "kam/isolive.h"
+#include "kam/udf.h"
 #include "kam/menu.h"
 #include "kam/lvm.h"
 #include "kam/part.h"
@@ -615,6 +616,8 @@ static const char *kam_iso_open(const kam_entry_t *e, kam_usize *def) {
         kam_iso_loop.file.type != KAM_NODE_FILE)
         return "KAM: iso file missing";
     kam_loop_blk(&kam_iso_blk, &kam_iso_loop);
+    if (kam_udf_windows(&kam_iso_blk))
+        return "KAM: a Windows ISO needs UEFI";
     if (kam_iso9660_mount(&kam_iso_fs, &kam_iso_blk) != KAM_FS_OK)
         return "KAM: bad ISO image";
     why = kam_iso_place(kam_iso_loop.fs, e->path, &host);

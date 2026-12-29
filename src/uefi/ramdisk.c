@@ -77,9 +77,8 @@ static int kam_volume_has(kam_boot_services_t *bs, kam_handle_t dev,
     return !KAM_EFI_ERROR(s);
 }
 
-kam_handle_t kam_ramdisk_volume(kam_boot_services_t *bs,
-                                const kam_ramdisk_t *rd,
-                                const kam_char16 *path) {
+kam_handle_t kam_drive_volume(kam_boot_services_t *bs, const kam_u8 *drive,
+                              const kam_char16 *path) {
     kam_handle_t *handles = 0, found = 0;
     kam_usize n = 0, i;
     if (KAM_EFI_ERROR(bs->locatehandlebuf(KAM_BY_PROTOCOL,
@@ -90,12 +89,18 @@ kam_handle_t kam_ramdisk_volume(kam_boot_services_t *bs,
         const kam_u8 *dp = 0;
         if (!KAM_EFI_ERROR(bs->handle_proto(handles[i], &KAM_GUID_DEVPATH,
                                             (void **)&dp)) &&
-            dp && kam_devpath_under(dp, rd->path) &&
+            dp && kam_devpath_under(dp, drive) &&
             kam_volume_has(bs, handles[i], path))
             found = handles[i];
     }
     bs->free_pool(handles);
     return found;
+}
+
+kam_handle_t kam_ramdisk_volume(kam_boot_services_t *bs,
+                                const kam_ramdisk_t *rd,
+                                const kam_char16 *path) {
+    return kam_drive_volume(bs, rd->path, path);
 }
 
 void kam_ramdisk_destroy(kam_boot_services_t *bs, kam_ramdisk_t *rd) {

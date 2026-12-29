@@ -20,7 +20,11 @@ typedef struct kam_ramdisk {
 kam_status_t kam_ramdisk_create(kam_boot_services_t *bs, kam_file_proto_t *f,
                                 kam_u64 size, kam_ramdisk_t *rd);
 
-/* Volume on the drive that holds the file path, or 0. */
+/* Volume below the device path drive that holds the file path, or 0. */
+kam_handle_t kam_drive_volume(kam_boot_services_t *bs, const kam_u8 *drive,
+                              const kam_char16 *path);
+
+/* The same for the drive of rd. */
 kam_handle_t kam_ramdisk_volume(kam_boot_services_t *bs,
                                 const kam_ramdisk_t *rd,
                                 const kam_char16 *path);

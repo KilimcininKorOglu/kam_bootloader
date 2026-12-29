@@ -175,11 +175,17 @@ typedef struct kam_exfat {
     kam_u32 seen_first, seen_index, seen_cluster;
 } kam_exfat_t;
 
+typedef struct kam_udf {
+    kam_u32 part;  /* first sector of the partition */
+    kam_u64 held;  /* number + 1 of the file entry below, 0 = none */
+    kam_u8 entry[2048];
+} kam_udf_t;
+
 struct kam_fs {
     kam_blk_t *blk;
     const kam_fs_ops_t *ops;
     const char *type;
-    int fold; /* names ignore ASCII case */
+    int fold; /* names ignore ASCII case: a file system of Windows */
     kam_node_t root;
     char uuid[KAM_FS_ID]; /* as Linux prints it in UUID= */
     char label[257];
@@ -191,6 +197,7 @@ struct kam_fs {
         kam_iso9660_t cd;
         kam_ntfs_t ntfs;
         kam_exfat_t exfat;
+        kam_udf_t udf;
     } u;
     kam_dirent_t entry;     /* work space of kam_fs_find */
     char path[KAM_FS_PATH];

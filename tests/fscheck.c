@@ -32,6 +32,7 @@
 #include "kam/lvm.h"
 #include "kam/part.h"
 #include "kam/sha256.h"
+#include "kam/udf.h"
 
 #define DEPTH_MAX 12
 #define READ_MAX (4u << 20) /* bytes per file while fuzzing */
@@ -66,9 +67,12 @@ static int image_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
     return 0;
 }
 
-/* An ISO image is no volume for the loader, so it is asked for by itself. */
+/* An ISO image is no volume for the loader, so it is asked for by itself.
+ * One with both file systems shows its UDF files. */
 static kam_fs_status_t mount_any(void) {
     kam_fs_status_t s = kam_fs_mount(&fs, &blk);
+    if (s == KAM_FS_MISSING)
+        s = kam_udf_mount(&fs, &blk);
     return s == KAM_FS_MISSING ? kam_iso9660_mount(&fs, &blk) : s;
 }
 

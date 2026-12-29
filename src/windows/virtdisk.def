@@ -1,0 +1,4 @@
+LIBRARY virtdisk.dll
+EXPORTS
+OpenVirtualDisk
+AttachVirtualDisk

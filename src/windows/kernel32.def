@@ -1,0 +1,11 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetStdHandle
+WriteFile
+GetFileAttributesExW
+GetFileAttributesW
+GetDriveTypeW
+FindFirstVolumeW
+FindNextVolumeW
+FindVolumeClose
+Sleep

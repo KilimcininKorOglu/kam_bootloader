@@ -30,7 +30,10 @@ typedef void *kam_handle_t;
 typedef kam_uintn kam_status_t;
 #define KAM_EFI_SUCCESS            ((kam_status_t)0)
 #define KAM_EFI_ERROR_BIT          ((kam_status_t)1 << (sizeof(kam_status_t) * 8 - 1))
+#define KAM_EFI_INVALID_PARAMETER  (KAM_EFI_ERROR_BIT | 2)
+#define KAM_EFI_BAD_BUFFER_SIZE    (KAM_EFI_ERROR_BIT | 4)
 #define KAM_EFI_BUFFER_TOO_SMALL   (KAM_EFI_ERROR_BIT | 5)
+#define KAM_EFI_MEDIA_CHANGED      (KAM_EFI_ERROR_BIT | 13)
 #define KAM_EFI_OUT_OF_RESOURCES   (KAM_EFI_ERROR_BIT | 9)
 #define KAM_EFI_NOT_FOUND         (KAM_EFI_ERROR_BIT | 14)
 #define KAM_EFI_ACCESS_DENIED      (KAM_EFI_ERROR_BIT | 15)
@@ -330,7 +333,7 @@ struct kam_file_proto {
     kam_file_close_fn flush;  /* +80 */
 };
 
-/* EFI_BLOCK_IO_PROTOCOL up to its media description. */
+/* EFI_BLOCK_IO_PROTOCOL and its media description. */
 typedef struct kam_block_media {
     kam_u32 id;
     kam_u8 removable;
@@ -347,10 +350,18 @@ typedef struct kam_block_media {
 
 KAM_STATIC_ASSERT(sizeof(kam_block_media_t) == 32, block_media_size);
 
-typedef struct kam_block_io {
+typedef struct kam_block_io kam_block_io_t;
+struct kam_block_io {
     kam_u64 rev;
     const kam_block_media_t *media;
-} kam_block_io_t;
+    kam_status_t (*reset)(kam_block_io_t *self, kam_u8 extended);
+    kam_status_t (*read_blocks)(kam_block_io_t *self, kam_u32 media,
+                                kam_u64 lba, kam_usize size, void *buf);
+    kam_status_t (*write_blocks)(kam_block_io_t *self, kam_u32 media,
+                                 kam_u64 lba, kam_usize size,
+                                 const void *buf);
+    kam_status_t (*flush_blocks)(kam_block_io_t *self);
+};
 
 /* EFI_DISK_IO_PROTOCOL up to ReadDisk: byte addresses on the device. */
 typedef struct kam_disk_io kam_disk_io_t;

@@ -624,6 +624,21 @@ int kam_fsdrv_owns(kam_boot_services_t *bs, kam_handle_t dev) {
            fs->open_volume == kam_v_open;
 }
 
+int kam_fsdrv_windows(kam_boot_services_t *bs, kam_handle_t dev) {
+    static kam_volume_t own;
+    const kam_volume_t *v = kam_volumes;
+    while (v && v->dev != dev)
+        v = v->next;
+    if (!v) { /* some firmware reads NTFS by itself */
+        if (!kam_mount_dev(bs, dev, &own))
+            return 0;
+        v = &own;
+    }
+    /* Neither encrypted nor a logical volume, NTFS or exFAT. */
+    return !v->devpath && v->blk.ctx == &v->disk && v->fs.fold &&
+           v->fs.type[0] != 'f';
+}
+
 /* The disk below v, of a logical volume the one where it starts. */
 static kam_handle_t kam_disk_of(const kam_volume_t *v) {
     return v->devpath ? kam_pv_disks[v->lv.seg[0].pv[0]].dev : v->disk.dev;
@@ -688,8 +703,7 @@ kam_handle_t kam_fsdrv_find(kam_boot_services_t *bs, const char *want) {
 
 /* ---------------- ISO files ---------------- */
 
-/* The sectors of an ISO that is a file. */
-static int kam_iso_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
+int kam_file_sectors(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
     kam_file_proto_t *f = (kam_file_proto_t *)ctx;
     if (KAM_EFI_ERROR(f->setpos(f, lba * KAM_SECTOR)))
         return 1;
@@ -705,7 +719,7 @@ static int kam_iso_read(void *ctx, kam_u64 lba, kam_u32 count, kam_u8 *buf) {
     return 0;
 }
 
-static kam_u64 kam_file_bytes(kam_file_proto_t *f) {
+kam_u64 kam_file_bytes(kam_file_proto_t *f) {
     static kam_u64 buf[KAM_INFO_BYTES / 8];
     kam_file_info_t *info = (kam_file_info_t *)buf;
     kam_usize size = sizeof(buf);
@@ -719,7 +733,7 @@ static int kam_iso_publish(kam_volume_t *v, kam_handle_t host) {
         4,    3,    20,   0, /* media, vendor-defined */
         0x4B, 0x41, 0x4D, 0x49, 0x53, 0x4F, 0x4E, 0x4F,
         0x8E, 0x15, 0x2B, 0x63, 0x90, 0xD4, 0x7C, 0x51};
-    kam_blk_init(&v->blk, kam_iso_read, v->file, 0,
+    kam_blk_init(&v->blk, kam_file_sectors, v->file, 0,
                  kam_file_bytes(v->file) / KAM_SECTOR);
     return kam_iso9660_mount(&v->fs, &v->blk) == KAM_FS_OK &&
            kam_make_path(v, host, node, sizeof(node)) && kam_publish_own(v);

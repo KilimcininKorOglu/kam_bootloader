@@ -51,6 +51,7 @@ test-all: test-bios unittest complexity check-msvc check-install \
   test-aa64 test-noacpi-aa64 test-chain-aa64 test-iso-aa64 test-config-aa64 \
   test-linux-aa64 test-gop-aa64 test-pwd-aa64 test-pwddeny-aa64 \
   test-live-x64 test-live-aa64 test-livefat-x64 test-livefat-aa64 test-bios-live \
+  test-winiso test-winiso-x64 test-winiso-aa64 test-bios-winiso \
   test-fs test-ext-x64 test-ext-aa64 test-bios-ext test-bios-extpwd \
   test-fsboot-x64 test-fsboot-aa64 test-bios-fsboot \
   test-subvol-x64 test-subvol-aa64 test-bios-subvol \
@@ -90,14 +91,14 @@ check-uefi:
 # src/bios is x86-only by design, hence absent from the aa64 list.
 # clang-cl is clang in cl mode; Debian and Ubuntu install no plain clang-cl.
 CLANG_CL ?= $(LLVM)/clang --driver-mode=cl
-CL_X64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) -Ithird_party/shim '/DKAM_VERSION="0"' --target=x86_64-windows
-CL_AA64 := $(CLANG_CL) /c /Iinclude $(THIRD_INC) -Ithird_party/shim '/DKAM_VERSION="0"' --target=aarch64-windows
+CL_X64 := $(CLANG_CL) /c /Iinclude /I$(BUILD)/win_x64 $(THIRD_INC) -Ithird_party/shim '/DKAM_VERSION="0"' --target=x86_64-windows
+CL_AA64 := $(CLANG_CL) /c /Iinclude /I$(BUILD)/win_aa64 $(THIRD_INC) -Ithird_party/shim '/DKAM_VERSION="0"' --target=aarch64-windows
 CL_SRCS_X64 := $(wildcard src/uefi/*.c src/core/*.c src/bios/*.c) \
                src/linux/vmlinuz.c
 CL_SRCS_AA64 := $(wildcard src/uefi/*.c src/core/*.c) \
                 src/kernel/kam_kernel.c src/linux/vmlinuz.c
 
-check-msvc:
+check-msvc: $(BUILD)/win_x64/attach.h $(BUILD)/win_aa64/attach.h
 	@mkdir -p $(BUILD)
 	@for f in $(CL_SRCS_X64); do \
 	  $(CL_X64) $$f /Fobuild/cltest.obj || exit 1; \
@@ -131,10 +132,10 @@ $(BUILD)/%_aa64.o: src/core/%.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_AA64) $(CFLAGS) $< -o $@
 
-UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk secure \
+UEFI_MODULES := kam scan screen iso gop linux bootlog ramdisk cdrom windows secure \
                 config entries menu sha256 fsdriver fs blk part lvm ext xfs btrfs \
                 unpack json crypt luks unlock fat findbls bls version pe edit recovery state remember mem \
-                theme bmp paint ntfs exfat iso9660 grublex grubcfg isolive
+                theme bmp paint ntfs exfat iso9660 udf lzx winiso grublex grubcfg isolive
 UEFI_X64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_x64.o) $(THIRD_X64)
 UEFI_AA64_OBJS := $(UEFI_MODULES:%=$(BUILD)/%_aa64.o) $(THIRD_AA64)
 
@@ -779,7 +780,7 @@ $(BUILD)/kernel-aa64.elf: $(BUILD)/kam_kernel_aa64.o linker/kernel_aa64.ld
 BIOS_OBJS := $(patsubst %,$(BUILD)/%_bios.o,stage2_main disk linux config \
                entries menu sha256 fs blk part lvm ext xfs btrfs unpack json crypt luks unlock fat findbls bls \
                version \
-               edit recovery state remember mem theme crypts ntfs exfat iso9660 grublex grubcfg isolive) $(THIRD_BIOS)
+               edit recovery state remember mem theme crypts ntfs exfat iso9660 udf grublex grubcfg isolive) $(THIRD_BIOS)
 LOAD_OBJS := $(patsubst %,$(BUILD)/%_load.o,load disk)
 
 $(BUILD)/%_load.o: src/bios/%.c $(BIOS_HEADERS)
@@ -1019,6 +1020,7 @@ include edittest.mk
 include insttest.mk
 include statetest.mk
 include isotest.mk
+include winiso.mk
 include themetest.mk
 
 clean:

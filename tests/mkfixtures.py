@@ -262,6 +262,7 @@ IMAGES: Dict[str, Tuple[int, str]] = {
     'ntfs-512': (128, NTFS.format('-c 512') + NTFS_FILL.format('win')),
     'ntfs-64k': (160, NTFS.format('-c 65536') + NTFS_FILL.format('win')),
     'ntfs-small': (16, NTFS.format('') + NTFS_FILL.format('winsmall')),
+    'ntfs-host': (24, NTFS.format('') + NTFS_FILL.format('host')),
     'exfat': (192, EXFAT.format('') + FILL.format('win')),
     'exfat-small': (16, EXFAT.format('-c 512') + FILL.format('winsmall')),
     'lvm-boot': (32, LVM_ONE.format('vgboot', 10) +

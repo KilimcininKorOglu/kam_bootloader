@@ -10,6 +10,13 @@
 #define KAM_BLK_PAGE 4096u
 #define KAM_BLK_PAGES 8u
 
+/* Bytes that a device shows in place of its own. */
+typedef struct kam_overlay {
+    kam_u64 at;
+    kam_u64 bytes;
+    const kam_u8 *data;
+} kam_overlay_t;
+
 /* Read count 512-byte sectors. 0 = ok. */
 typedef int (*kam_disk_read_fn)(void *ctx, kam_u64 lba, kam_u32 count,
                                 kam_u8 *buf);

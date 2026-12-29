@@ -5,7 +5,7 @@ Linux writes this tree to the images (tests/mkfixtures.py), and the tests
 write it to a directory of the host to know what has to be there. So the
 content must be the same on every machine. It also has to pack well: the
 images are in the repository.
-Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system|live|win|winsmall
+Usage: fixture_tree.py DIRECTORY full|small|boot|lv|tiny|packed|system|live|win|winsmall|windows|host
        fixture_tree.py PARTITION wraps
 """
 import os
@@ -153,6 +153,39 @@ def make_boot(root: str) -> None:
     os.symlink('/boot/initrd.img-6.12.1', os.path.join(root, 'initrd.img'))
 
 
+def marks(name: str, size: int) -> bytes:
+    """A large placeholder (fill_win.py): each block has its number, so it can
+    be found in an image, and the image still packs well."""
+    return b''.join(f'KAM-MARK {name} {i} '.encode().ljust(2048, b'.')
+                    for i in range(size // 2048))
+
+
+def make_windows(root: str) -> None:
+    """The setup disc of Windows, and what its two WIM files hold: "pe" is the
+    image that does not start."""
+    rnd = random.Random(12)
+    words = [rnd.randbytes(6).hex().encode() for _ in range(900)]
+    for name in ('pe', 'setup'):
+        for i in range(700):
+            write(root, f'{name}/Windows/System32/driver{i:04}.sys',
+                  b' '.join(rnd.choice(words) for _ in range(i % 60)))
+        write(root, f'{name}/Windows/System32/wpeinit.exe', b'wpeinit')
+        write(root, f'{name}/Windows/explorer.exe', b'\xe8' * 5000)
+        write(root, f'{name}/Users/one.txt', b'x')
+    write(root, 'setup/setup.exe', b'the setup')
+    disc = os.path.join(root, 'disc')
+    write(disc, 'sources/install.wim', marks('install.wim', 4 << 20))
+    write(disc, 'boot/etfsboot.com', bytes(4096))
+    for name in ('efisys.bin', 'efisys_noprompt.bin'):
+        write(disc, 'efi/microsoft/boot/' + name, marks(name, 4 << 20))
+    write(disc, 'efi/boot/bootx64.efi', b'no loader')
+
+
+def make_host(root: str) -> None:
+    """The partition with the ISO file of Windows."""
+    write(root, 'iso/windows.iso', marks('windows.iso', 16 << 20))
+
+
 def make_live(root: str) -> None:
     """The ISO of a Linux live system."""
     write(root, 'live/vmlinuz', fill('vmlinuz'))
@@ -212,7 +245,8 @@ def wraps(device: str) -> bool:
 
 TREES = {'full': make_tree, 'small': make_small, 'boot': make_boot,
          'lv': make_lv, 'tiny': make_tiny, 'packed': make_packed, 'system': make_system,
-         'live': make_live, 'win': make_win, 'winsmall': make_winsmall}
+         'live': make_live, 'win': make_win, 'winsmall': make_winsmall,
+         'windows': make_windows, 'host': make_host}
 
 if __name__ == '__main__':
     if sys.argv[2] == 'wraps':

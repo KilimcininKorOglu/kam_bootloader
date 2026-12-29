@@ -23,6 +23,7 @@
 #include "kam/acpi.h"
 #include "kam/devpath.h"
 #include "kam/ramdisk.h"
+#include "kam/windows.h"
 #include "kam/secure.h"
 #include "kam/screen.h"
 #include "kam/bzimage.h"
@@ -700,20 +701,57 @@ static kam_status_t kam_start_iso(kam_ctx_t *c, kam_file_proto_t *f) {
     return s;
 }
 
-static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_char16 *path) {
+/* Start the disc of Windows that d shows as a drive. */
+static kam_status_t kam_start_windows(kam_ctx_t *c, const kam_win_drive_t *d) {
+    kam_handle_t dev;
+    if (!d->cd) {
+        kam_log(d->why);
+        kam_log("\n");
+        return KAM_EFI_UNSUPPORTED;
+    }
+    dev = kam_cdrom_volume(d->cd, KAM_P_LOADER);
+    if (!dev) {
+        kam_log("KAM: no UEFI loader for this machine in the ISO\n");
+        return KAM_EFI_NOT_FOUND;
+    }
+    kam_log("KAM: starting Windows from the ISO file\n");
+    return kam_chainload(c, dev, KAM_P_LOADER, "");
+}
+
+static const char *kam_iso_why; /* 0, or why the ISO has no menu */
+
+/* Windows starts from the file, all others from a copy in RAM. */
+static kam_status_t kam_start_disc(kam_ctx_t *c, const kam_entry_t *e,
+                                   kam_file_proto_t *f) {
+    static kam_win_drive_t d;
+    kam_win_kind_t kind = kam_win_drive_open(c->bs, e->dev, e->path, f, &d);
+    kam_status_t s = KAM_EFI_SUCCESS;
+    if (kind != KAM_WIN_NONE)
+        s = kam_start_windows(c, &d);
+    kam_win_drive_close(&d);
+    if (kind != KAM_WIN_NONE)
+        return s;
+    if (kam_iso_why) {
+        kam_log(kam_iso_why);
+        kam_log("\n");
+    }
+    return kam_start_iso(c, f);
+}
+
+static kam_status_t kam_boot_iso(kam_ctx_t *c, const kam_entry_t *e) {
     kam_file_proto_t *f = 0;
     kam_status_t s;
 
     kam_log("KAM: probing ");
-    kam_log_path(path);
+    kam_log_path(e->path);
     kam_log("\n");
-    s = c->root->open(c->root, &f, path, KAM_EFI_FILE_MODE_READ, 0);
+    s = c->root->open(c->root, &f, e->path, KAM_EFI_FILE_MODE_READ, 0);
     if (KAM_EFI_ERROR(s) || !f) {
         kam_log("KAM: iso file missing\n");
         return KAM_EFI_NOT_FOUND;
     }
     if (kam_iso_ok(f)) {
-        s = kam_start_iso(c, f);
+        s = kam_start_disc(c, e, f);
     } else {
         kam_log("KAM: bad ISO image\n");
         s = KAM_EFI_UNSUPPORTED;
@@ -956,7 +994,7 @@ static kam_status_t kam_boot_entry(kam_ctx_t *c, const kam_entry_t *e) {
     case KAM_ENTRY_LINUX:
         return kam_boot_linux(c, e);
     case KAM_ENTRY_ISO:
-        return kam_boot_iso(c, e->path);
+        return kam_boot_iso(c, e);
     default:
         return kam_chainload(c, e->dev, e->path, e->cmdline);
     }
@@ -1062,6 +1100,7 @@ static kam_usize kam_iso_open(kam_ctx_t *c, const kam_entry_t *e) {
     const char *why;
     kam_handle_t dev = 0;
     kam_fs_t *fs;
+    kam_iso_why = 0;
     if (!f) /* the start tells what is wrong */
         return KAM_MENU_STAY;
     why = kam_fsdrv_place(c->bs, e->dev, e->path, &host);
@@ -1074,8 +1113,7 @@ static kam_usize kam_iso_open(kam_ctx_t *c, const kam_entry_t *e) {
         kam_iso_list.entries[i].dev = dev;
     if (def == KAM_MENU_STAY) {
         kam_fsdrv_iso_close(c->bs);
-        kam_log(why ? why : KAM_ISO_NO_MENU);
-        kam_log("\n");
+        kam_iso_why = why ? why : KAM_ISO_NO_MENU;
     }
     return def;
 }

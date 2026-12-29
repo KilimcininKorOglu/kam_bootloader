@@ -16,7 +16,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nasm llvm clang lld \
             qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 \
-            osslsigncode xz-utils zstd e2fsprogs shellcheck
+            osslsigncode xz-utils zstd e2fsprogs shellcheck \
+            wimtools
           pipx install lizard
 
       - name: Locate firmware
