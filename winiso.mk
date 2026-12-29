@@ -13,13 +13,15 @@ $(BUILD)/win_$(1)/%.lib: src/windows/%.def
 	$(LLVM)/llvm-dlltool -m $(WIN_MACHINE_$(1)) -d $$< -l $$@
 
 $(BUILD)/win_$(1)/attach.exe: src/windows/attach.c $(KAM_HEADERS) \
-  $(BUILD)/win_$(1)/kernel32.lib $(BUILD)/win_$(1)/virtdisk.lib
+  $(BUILD)/win_$(1)/kernel32.lib $(BUILD)/win_$(1)/virtdisk.lib \
+	  $(BUILD)/win_$(1)/ntdll.lib
 	$(LLVM)/clang --target=$(WIN_TARGET_$(1)) -ffreestanding -fshort-wchar \
 	  -fno-stack-protector -Wall -Wextra -O2 -Iinclude -c $$< \
 	  -o $(BUILD)/win_$(1)/attach.obj
 	$(LD_LLD) -flavor link -subsystem:console -entry:kam_attach_main \
 	  -nodefaultlib -Brepro -out:$$@ $(BUILD)/win_$(1)/attach.obj \
-	  $(BUILD)/win_$(1)/kernel32.lib $(BUILD)/win_$(1)/virtdisk.lib
+	  $(BUILD)/win_$(1)/kernel32.lib $(BUILD)/win_$(1)/virtdisk.lib \
+	  $(BUILD)/win_$(1)/ntdll.lib
 
 $(BUILD)/win_$(1)/attach.h: $(BUILD)/win_$(1)/attach.exe tools/bin2h.py
 	python3 tools/bin2h.py $$< $$@ kam_attach_exe

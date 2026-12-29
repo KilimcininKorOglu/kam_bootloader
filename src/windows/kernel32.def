@@ -8,4 +8,5 @@ GetDriveTypeW
 FindFirstVolumeW
 FindNextVolumeW
 FindVolumeClose
+GetVolumePathNamesForVolumeNameW
 Sleep

@@ -12,6 +12,10 @@
 #define KAM_NO_HANDLE ((kam_win_handle_t)~0ull)
 #define KAM_VOLUME_CHARS 64u /* "\\\\?\\Volume{...}\\" has 49 */
 #define KAM_TRIES 60 /* seconds, for slow USB disks */
+#define KAM_PRIVILEGE_PAGEFILE 15u
+#define KAM_LOCK_BYTES (2u << 20)
+#define KAM_LETTER_TRIES 10
+#define KAM_NO_LETTER 0xC000000Eu /* STATUS_NO_SUCH_DEVICE */
 
 typedef void *kam_win_handle_t;
 
@@ -43,6 +47,9 @@ KAM_IMPORT kam_win_handle_t FindFirstVolumeW(kam_char16 *name, kam_u32 chars);
 KAM_IMPORT int FindNextVolumeW(kam_win_handle_t list, kam_char16 *name,
                                kam_u32 chars);
 KAM_IMPORT int FindVolumeClose(kam_win_handle_t list);
+KAM_IMPORT int GetVolumePathNamesForVolumeNameW(const kam_char16 *volume,
+                                                kam_char16 *roots,
+                                                kam_u32 chars, kam_u32 *got);
 KAM_IMPORT void Sleep(kam_u32 milliseconds);
 KAM_IMPORT kam_u32 OpenVirtualDisk(const kam_storage_type_t *type,
                                    const kam_char16 *path, kam_u32 access,
@@ -53,6 +60,18 @@ KAM_IMPORT kam_u32 AttachVirtualDisk(kam_win_handle_t disk, void *security,
                                      kam_u32 flags, kam_u32 provider_flags,
                                      const kam_version_1_t *parameters,
                                      void *overlapped);
+
+typedef struct kam_nt_string {
+    kam_u16 bytes;
+    kam_u16 bytes_max;
+    const kam_char16 *text;
+} kam_nt_string_t;
+
+KAM_IMPORT int RtlAdjustPrivilege(kam_u32 which, kam_u8 on, kam_u8 thread,
+                                  kam_u8 *before);
+KAM_IMPORT int NtCreatePagingFile(const kam_nt_string_t *path,
+                                  const kam_u64 *least, const kam_u64 *most,
+                                  kam_u32 priority);
 
 /* volatile: KAM changes it after the compiler saw it. */
 static volatile kam_win_target_t kam_target = {
@@ -150,6 +169,46 @@ static kam_u32 kam_attach(const kam_char16 *path) {
     return error ? error : AttachVirtualDisk(disk, 0, 1 | 4, 0, &version, 0);
 }
 
+/* The drive letter of the volume whose name starts at path, 0 = none. */
+static kam_char16 kam_letter(kam_char16 *path) {
+    static kam_char16 roots[KAM_WIN_PATH];
+    kam_u32 n = 4, got = 0;
+    int tries;
+    while (path[n] != '\\')
+        n++;
+    path[n + 1] = 0;
+    for (tries = 0; tries < KAM_LETTER_TRIES; tries++) {
+        if (GetVolumePathNamesForVolumeNameW(path, roots, KAM_WIN_PATH,
+                                             &got) &&
+            roots[0] && roots[1] == ':')
+            return roots[0];
+        Sleep(1000);
+    }
+    return 0;
+}
+
+/* The setup deletes the partition of the ISO without a question, and then its
+ * own files are gone. It does not delete or format a partition with a page
+ * file, so a small one goes there. The file stays, and the next start takes it
+ * again. The setup knows such a partition only by its drive letter: a page
+ * file with the name of the volume in its path protects nothing. path is that
+ * of the ISO, and its end is lost here. Returns 0 or the error. */
+static kam_u32 kam_protect(kam_char16 *path) {
+    static kam_char16 file[] = {'\\', '?', '?', '\\', 'C', ':', '\\',
+                                'K',  'A', 'M', '-',  'L', 'O', 'C',
+                                'K',  '.', 'S', 'Y',  'S'};
+    static const kam_nt_string_t name = {sizeof(file), sizeof(file), file};
+    static const kam_u64 bytes = KAM_LOCK_BYTES;
+    kam_u8 before;
+    int error;
+    file[4] = kam_letter(path);
+    if (!file[4])
+        return KAM_NO_LETTER;
+    error = RtlAdjustPrivilege(KAM_PRIVILEGE_PAGEFILE, 1, 0, &before);
+    return (kam_u32)(error ? error
+                           : NtCreatePagingFile(&name, &bytes, &bytes, 0));
+}
+
 static int kam_run(void) {
     static kam_char16 path[KAM_VOLUME_CHARS + KAM_WIN_PATH];
     kam_u32 error;
@@ -167,6 +226,13 @@ static int kam_run(void) {
     }
     if (!kam_wait_for_disc()) {
         kam_say("KAM: the drive with the ISO file does not appear\r\n");
+        return 1;
+    }
+    error = kam_protect(path);
+    if (error) {
+        kam_say("KAM: the partition of the ISO file is not protected, error ");
+        kam_say_number(error);
+        kam_say("\r\nDo not delete or format it in the setup.\r\n");
         return 1;
     }
     return 0;

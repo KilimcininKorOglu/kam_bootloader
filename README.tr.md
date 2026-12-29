@@ -457,8 +457,14 @@ Dosya değişmez ve RAM'e kopyalanmaz.
 - KAM, bölümün kök dizinindeki ISO'yu kendisi bulur. Başka bir yerdeki dosya
   için Linux ISO'sunda olduğu gibi `volume` ve `path` satırlı bir `[iso]`
   girdisi yazın.
-- Kurulum disk sorduğunda ISO'nun bulunduğu bölümü seçmeyin ve silmeyin.
-  Kurulum, dosyalarını oradan okur.
+- Kurulum disk sorduğunda ISO'nun bulunduğu diskteki boş alanı veya başka bir
+  diski seçebilirsiniz. Kurulum, dosyalarını ISO'nun bölümünden okur. Bu yüzden
+  KAM bölümü korur: Windows bölümün silinmesine ve biçimlendirilmesine izin
+  vermez. Bunun için bölümün kök dizininde 2 MB'lık bir `KAM-LOCK.SYS` dosyası
+  oluşturulur. Bu dosyayı kurulumdan sonra silebilirsiniz.
+- Bu bölümü `diskpart` ile de silmeye çalışmayın. Windows silmeyi reddeder,
+  ancak bu deneme ISO'nun bağlantısını keser ve kurulum başarısız olur. Bu
+  durumda bilgisayarı yeniden başlatın.
 - KAM, kuruluma yalnızca bellekte küçük bir program ekler. Bu program, Windows
   başladıktan sonra ISO'yu yeniden CD sürücüsü olarak bağlar. Ardından kurulum
   devam eder. Secure Boot açıkken de çalışır.
