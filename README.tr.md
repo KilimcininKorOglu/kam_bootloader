@@ -367,6 +367,9 @@ path \KAM\VMLINUZ.OLD
   değil, harflerin üstündeki sıradan yazın. Sol Shift tuşunun yanındaki tuş
   (birçok klavyede `<` ve `>`) çalışmaz. Bu iki karakter için Tab ile ABD
   düzenine geçin.
+- BIOS'ta sol Shift tuşunun yanındaki tuş, AltGr ile birlikte karakter
+  vermez. Bazı BIOS'lar USB klavyede bu tuşu hiç bildirmez. Bu durumda da Tab
+  ile ABD düzenine geçin.
 - UEFI, seri hattan gelen karakterleri olduğu gibi alır. BIOS'ta seri hat ABD
   klavyesi sayılır. Bu yüzden Tab ile ABD düzenine geçin.
 - Menünün renkleri ve logosu, ilk `[...]` satırının üstüne yazılır:

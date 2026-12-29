@@ -88,7 +88,7 @@ define keys_bios
 endef
 
 # The last disk has KAM.INI on the encrypted volume, so its layout is in the
-# boot code.
+# boot code. The cursor keys choose the second entry of a menu.
 test-bios-keys: $(BIOS_PARTS) $(KEYS_PARTS) $(BUILD)/fs_luks_bios.img
 	$(foreach c,$(KEYS_CONFIGS),$(call keys_bios,$(c)))
 	$(call keys_steps,bios)
@@ -98,5 +98,8 @@ test-bios-keys: $(BIOS_PARTS) $(KEYS_PARTS) $(BUILD)/fs_luks_bios.img
 	$(call keys_boot,bios,home,$(call keys_disks_bios,keyshome), \
 	  'Keyboard: Turkish F' '$(KEYS_FIRST_TRF)' $(KEYS_OPEN) '' \
 	  'Booting 1 in' '' KAM-KERNEL-OK)
+	$(call keys_boot,bios,cursor,$(call keys_disks_bios,keyspwd), \
+	  'Booting 1 in' '\[end]\[home]\[down]\[up]\[down]\[ret]' \
+	  'Passphrase for')
 
 .PHONY: test-keys-x64 test-keys-aa64 test-bios-keys

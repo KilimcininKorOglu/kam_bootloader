@@ -348,6 +348,9 @@ path \KAM\VMLINUZ.OLD
   the letters, not on the number block. The key beside the left Shift key
   (`<` and `>` on many keyboards) does nothing. Tab to the US layout has both
   characters.
+- On BIOS the key beside the left Shift key gives no character together with
+  AltGr. With a USB keyboard some BIOSes do not report this key at all. Tab to
+  the US layout helps there too.
 - On a serial line, UEFI takes the characters as they come. On BIOS a serial
   line counts as a US keyboard, so press Tab until the layout is US.
 - Colors and a logo for the menu, above the first `[...]` line:
