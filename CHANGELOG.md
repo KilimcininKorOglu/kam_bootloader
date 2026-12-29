@@ -2,6 +2,19 @@
 
 Releases up to v0.3 are described on the GitHub releases page.
 
+## [0.5] - 2026-12-29
+
+KAM now asks for passwords with your own keyboard layout, and the Windows setup can no longer delete the partition of its ISO file. Installing the new deb or rpm package updates an installed KAM. With the tar.gz, also run `sudo kam-install update`. Tested in QEMU, not yet on physical PCs.
+
+### Added
+
+- **Keyboard layouts:** the passphrase of an encrypted disk and the password of the menu use your layout: Turkish Q and F, US, UK, German, French or Spanish. `kam-install` takes it from Linux, the line `keyboard` in `KAM.INI` sets it, and Tab changes it at the prompt.
+- **Windows 11 setup ISO:** the setup refuses to delete or format the partition that holds the ISO file. For this, a file `KAM-LOCK.SYS` of 2 MB is made there. You can delete it after the setup. Without 2 MB of free space there is no protection, and a message says so.
+
+### Fixed
+
+- On UEFI, a start no longer deletes `KAM/BOOT.LOG` and makes it again. A power cut at that moment could damage the EFI partition. The file now has a fixed size of 8 KB, and KAM only writes over it. An update of an installed KAM prepares that file. Without it, the first start still makes the file or changes its size once.
+
 ## [0.4] - 2026-12-29
 
 KAM can now be installed on a Linux system in place of GRUB, finds the kernels of that system by itself, and starts Linux and Windows ISO files without a copy in RAM. Tested in QEMU, not yet on physical PCs.
