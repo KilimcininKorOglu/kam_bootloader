@@ -49,8 +49,9 @@ typedef struct kam_bls_src {
 /* name is no hidden file and ends with the lower-case suffix. */
 int kam_bls_wants(const char *name, const char *suffix);
 
-/* Add the entry of a text file. 0 = this machine cannot start it, or it
- * does not fit (counted in skipped): it is never started in part. */
+/* Add the entry of a text file. 0 = this machine cannot start it, the list
+ * has it already, or it does not fit (counted in skipped): it is never
+ * started in part. */
 int kam_bls_add(const kam_bls_src_t *src, const char *name, const kam_u8 *buf,
                 kam_usize n);
 

@@ -334,9 +334,46 @@ int kam_bls_wants(const char *name, const char *suffix) {
     return kam_word_eq(t, suffix);
 }
 
+static int kam_str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* Two lists of paths, see kam_path_next. */
+static int kam_paths_eq(const kam_char16 *a, const kam_char16 *b) {
+    while (*a && kam_path_eq(a, b)) {
+        a = kam_path_next(a);
+        b = kam_path_next(b);
+    }
+    return *a == *b;
+}
+
+/* Both come from the same file, or from two that start the same. */
+static int kam_same_start(const kam_entry_t *a, const kam_entry_t *b) {
+    return a->dev == b->dev && a->vol == b->vol && a->rank == b->rank &&
+           kam_str_eq(a->name, b->name) && kam_path_eq(a->path, b->path) &&
+           kam_paths_eq(a->initrd, b->initrd) &&
+           kam_str_eq(a->cmdline, b->cmdline);
+}
+
+/* The last entry is there already: the subvolume "boot" at the top of a btrfs
+ * volume is also the directory /boot of the top. */
+static int kam_bls_twice(const kam_list_t *l) {
+    const kam_entry_t *last = &l->entries[l->count - 1], *e;
+    for (e = l->entries; e < last; e++) {
+        if (kam_same_start(e, last))
+            return 1;
+    }
+    return 0;
+}
+
 int kam_bls_add(const kam_bls_src_t *src, const char *name, const kam_u8 *buf,
                 kam_usize n) {
     kam_text_t rest = {buf, n};
+    kam_usize used = src->list->used;
     kam_snippet_clear(&kam_sn);
     if (kam_has_nul(rest))
         return 0;
@@ -345,7 +382,13 @@ int kam_bls_add(const kam_bls_src_t *src, const char *name, const kam_u8 *buf,
         if (line.n > 0 && line.p[0] != '#')
             kam_snippet_line(&kam_sn, src, line);
     }
-    return kam_snippet_store(src, name, &kam_sn);
+    if (!kam_snippet_store(src, name, &kam_sn))
+        return 0;
+    if (!kam_bls_twice(src->list))
+        return 1;
+    src->list->count--;
+    src->list->used = used;
+    return 0;
 }
 
 /* ---------------- kernels in one file ---------------- */

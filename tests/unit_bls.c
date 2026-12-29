@@ -173,6 +173,12 @@ static void test_variables(void) {
 }
 
 /* What does not fit is counted and never started in part. */
+static int add_numbered(kam_usize i) {
+    char name[32];
+    snprintf(name, sizeof(name), "a%u.conf", (unsigned)i);
+    return add(name, "linux /k\n");
+}
+
 static void test_limits(void) {
     static char text[8192];
     kam_usize used;
@@ -202,9 +208,36 @@ static void test_limits(void) {
     CHECK(list.count == 0 && list.skipped == 1 && list.used == 0);
     reset();
     for (i = 0; i < 128; i++)
-        CHECK(add("a.conf", "linux /k\n"));
-    CHECK(!add("a.conf", "linux /k\n"));
+        CHECK(add_numbered(list.count));
+    CHECK(!add_numbered(list.count));
     CHECK(list.count == 128 && list.skipped == 1);
+}
+
+/* A btrfs volume with a subvolume "boot" at its top shows the same files
+ * below the top and in the subvolume. */
+static void test_twice(void) {
+    static const char text[] =
+        "title A\nlinux /boot/k\ninitrd /boot/i\ninitrd /boot/j\noptions x\n";
+    kam_usize used;
+    reset();
+    CHECK(add("a.conf", text));
+    used = list.used;
+    CHECK(!add("a.conf", text));
+    CHECK(list.count == 1 && list.skipped == 0 && list.used == used);
+    /* Whatever starts in another way is another entry. */
+    CHECK(add("b.conf", text));
+    CHECK(add("a.conf", "title A\nlinux /boot/k\ninitrd /boot/i\n"
+                        "initrd /boot/j\noptions y\n"));
+    CHECK(add("a.conf", "title A\nlinux /boot/k\ninitrd /boot/i\n"
+                        "options x\n"));
+    CHECK(add("a.conf", "title A\nlinux /boot/other\ninitrd /boot/i\n"
+                        "initrd /boot/j\noptions x\n"));
+    CHECK(add("a+0.conf", text)); /* no attempt left */
+    src.vol = 1;
+    CHECK(add("a.conf", text));
+    src.dev = &list;
+    CHECK(add("a.conf", text));
+    CHECK(list.count == 8 && list.skipped == 0);
 }
 
 static void test_names(void) {
@@ -482,6 +515,7 @@ int main(void) {
     test_hidden();
     test_variables();
     test_limits();
+    test_twice();
     test_names();
     test_sort();
     test_foreign_last();
