@@ -461,7 +461,9 @@ Dosya değişmez ve RAM'e kopyalanmaz.
   diski seçebilirsiniz. Kurulum, dosyalarını ISO'nun bölümünden okur. Bu yüzden
   KAM bölümü korur: Windows bölümün silinmesine ve biçimlendirilmesine izin
   vermez. Bunun için bölümün kök dizininde 2 MB'lık bir `KAM-LOCK.SYS` dosyası
-  oluşturulur. Bu dosyayı kurulumdan sonra silebilirsiniz.
+  oluşturulur. Bu dosyayı kurulumdan sonra silebilirsiniz. Bölümde 2 MB boş yer
+  yoksa koruma kurulamaz. Bu durumda ekranda bir uyarı görünür ve kurulum
+  30 saniye sonra başlar.
 - Bu bölümü `diskpart` ile de silmeye çalışmayın. Windows silmeyi reddeder,
   ancak bu deneme ISO'nun bağlantısını keser ve kurulum başarısız olur. Bu
   durumda bilgisayarı yeniden başlatın.

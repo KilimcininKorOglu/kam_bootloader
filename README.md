@@ -438,7 +438,8 @@ offers. The file stays as it is, and KAM does not copy it into RAM.
   of the ISO, or another disk. The setup reads its files from the partition of
   the ISO, so KAM protects it: Windows refuses to delete or format it. For this,
   a file `KAM-LOCK.SYS` of 2 MB is made in the root of the partition. You
-  can delete it after the setup.
+  can delete it after the setup. Without 2 MB of free space there is no
+  protection: a message says so, and the setup starts after 30 seconds.
 - Do not try to delete that partition with `diskpart` either. Windows refuses,
   but the ISO is detached by the try and the setup fails. Start again then.
 - KAM puts a small program into the setup, in memory only. It attaches the ISO
