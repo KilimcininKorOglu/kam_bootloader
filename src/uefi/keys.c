@@ -84,18 +84,23 @@ static int kam_poll_boards(kam_press_t *p) {
     return 0;
 }
 
+/* A keyboard that only the console knows. */
+static int kam_poll_console(kam_system_table_t *st, kam_press_t *p) {
+    kam_key_t key = {0, 0};
+    if (KAM_EFI_ERROR(st->con_in->read_key(st->con_in, &key)))
+        return 0;
+    p->key = kam_key_value(&key);
+    return p->key != 0;
+}
+
+/* The console would take a key away from its device and lose the state of
+ * AltGr, so it is asked only when there is no device. A keyboard may come
+ * later: each round looks for them again. */
 void kam_keys_wait(kam_system_table_t *st, kam_press_t *p) {
-    kam_find_boards(st);
     for (;;) {
-        kam_key_t key = {0, 0};
-        if (kam_poll_boards(p))
+        kam_find_boards(st);
+        if (kam_board_count ? kam_poll_boards(p) : kam_poll_console(st, p))
             return;
-        /* A keyboard that only the console knows. */
-        if (!KAM_EFI_ERROR(st->con_in->read_key(st->con_in, &key)) &&
-            kam_key_value(&key)) {
-            p->key = kam_key_value(&key);
-            return;
-        }
         st->boot->stall(KAM_POLL_US);
     }
 }
