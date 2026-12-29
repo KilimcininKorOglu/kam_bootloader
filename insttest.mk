@@ -4,6 +4,7 @@
 # a copy of shim. Only the programs that lead to another system are in the
 # menu: the shim of the distribution, but neither the one that starts KAM
 # nor the helpers of shim, which change the boot entries of the firmware.
+# Fedora adds the programs for 32-bit firmware, which this one cannot start.
 $(BUILD)/STARTX64.EFI: src/uefi/start.c $(KAM_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC_X64) $(CFLAGS) src/uefi/start.c -o $(BUILD)/start_x64.o
@@ -18,6 +19,7 @@ $(BUILD)/esp_installed.img: uefi-x64 hello-x64 $(BUILD)/HELLO2X64.EFI \
 	  --extra $(BUILD)/HELLOX64.EFI:EFI/KAM/shimx64.efi \
 	  --extra $(BUILD)/HELLOX64.EFI:EFI/KAM/mmx64.efi \
 	  --extra $(BUILD)/HELLOX64.EFI:EFI/debian/fbx64.efi \
+	  --extra $(BUILD)/HELLOX64.EFI:EFI/debian/grubia32.efi \
 	  --extra $(BUILD)/HELLO2X64.EFI:EFI/debian/shimx64.efi
 
 test-installed-x64: $(BUILD)/esp_installed.img

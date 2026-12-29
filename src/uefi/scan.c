@@ -94,6 +94,12 @@ static int kam_shim_helper(const kam_char16 *name) {
            kam_path_is(name, "FBX64.EFI") || kam_path_is(name, "FBAA64.EFI");
 }
 
+/* A program for 32-bit firmware. KAM runs on 64-bit firmware only, which
+ * does not start it. */
+static int kam_other_width(const kam_char16 *name) {
+    return kam_tail_eq(name, "IA32.EFI");
+}
+
 /* Which kind the current pass wants this file as. 0 = skip it. */
 static int kam_scan_wants(const kam_scan_job_t *j, const kam_char16 *name,
                           kam_entry_kind_t *kind) {
@@ -111,7 +117,7 @@ static int kam_scan_wants(const kam_scan_job_t *j, const kam_char16 *name,
         return kernel;
     case 1:
         *kind = KAM_ENTRY_EFI;
-        return efi && !self;
+        return efi && !self && !kam_other_width(name);
     default:
         *kind = KAM_ENTRY_ISO;
         return kam_tail_eq(name, ".ISO");
