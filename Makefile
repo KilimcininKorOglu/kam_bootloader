@@ -202,10 +202,13 @@ test-x64: esp
 	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
 	python3 tools/fatread.py $(BUILD)/esp.img KAM/BOOT.LOG | grep -q "exiting boot services"
 
+# Several tests boot from esp.img. QEMU is killed at the end of a test, which
+# can cut a write of the firmware and damage the FAT for the next test. So a
+# test that does not read the image afterwards boots with snapshot=on.
 test-chain-x64: esp
 	python3 tools/drive_boot.py $(BUILD)/test_chain_x64.log 40 'KAM-HELLO' '2' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
-	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
+	  -drive format=raw,snapshot=on,file=$(BUILD)/esp.img -nographic -net none
 
 test-aa64: uefi-aa64 kernel-aa64 hello-aa64 testiso
 	python3 tools/mkesp.py --out $(BUILD)/esp_aa64.img --force --aa64 $(BUILD)/BOOTAA64.EFI --startup-nsh \
@@ -231,7 +234,7 @@ test-noacpi-aa64: uefi-aa64 kernel-aa64
 test-iso-x64: esp
 	python3 tools/drive_boot.py $(BUILD)/test_iso_x64.log 40 'iso boot returned' '3' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
-	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
+	  -drive format=raw,snapshot=on,file=$(BUILD)/esp.img -nographic -net none
 	grep -a -q "KAM-ISO-OK" $(BUILD)/test_iso_x64.log
 	grep -a -q "no UEFI loader for this machine in the ISO" $(BUILD)/test_iso_x64.log
 
@@ -368,7 +371,7 @@ test-multivol-x64: esp $(BUILD)/esp2.img
 test-nogop-x64: esp
 	python3 tools/drive_boot.py $(BUILD)/test_nogop_x64.log 40 'KAM-KERNEL-OK' '' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
-	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none -vga none
+	  -drive format=raw,snapshot=on,file=$(BUILD)/esp.img -nographic -net none -vga none
 	! grep -a -q "GOP " $(BUILD)/test_nogop_x64.log
 
 # --- Scan stress: a menu longer than the screen whose last entry only a
@@ -437,7 +440,7 @@ $(BUILD)/esp_other.img: $(BUILD)/HELLO2X64.EFI
 test-otherloader-x64: esp $(BUILD)/esp_other.img
 	python3 tools/drive_boot.py $(BUILD)/test_otherloader_x64.log 40 'KAM-HELLO2' '4' 20 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
-	  -drive format=raw,file=$(BUILD)/esp.img \
+	  -drive format=raw,snapshot=on,file=$(BUILD)/esp.img \
 	  -drive format=raw,file=$(BUILD)/esp_other.img -nographic -net none
 
 # --- Kernel file with a long name and more than 128KB. The code comes after
@@ -745,7 +748,7 @@ test-usb-efi: $(BUILD)/usb.img
 test-gop-x64: esp
 	python3 tools/shot_boot.py $(BUILD)/test_gop_x64.log 40 -- \
 	  qemu-system-x86_64 -drive if=pflash,format=raw,readonly=on,file=$(QEMU_X64_FW) \
-	  -drive format=raw,file=$(BUILD)/esp.img -nographic -net none
+	  -drive format=raw,snapshot=on,file=$(BUILD)/esp.img -nographic -net none
 
 test-gop-aa64: uefi-aa64 kernel-aa64 hello-aa64 testiso
 	python3 tools/mkesp.py --out $(BUILD)/esp_aa64.img --force --aa64 $(BUILD)/BOOTAA64.EFI --startup-nsh \
