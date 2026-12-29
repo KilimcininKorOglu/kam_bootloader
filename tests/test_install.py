@@ -187,12 +187,14 @@ cmp /root/disk1 /root/disk2
 mv /root/mbr.before /var/lib/kam/
 '''
 
-# /boot moves to a volume of the second disk.
+# /boot moves to a volume of the second disk. Ubuntu has a line for its own
+# /boot partition, which would win.
 MOVE_BOOT = r'''
 udevadm settle
 mount -o ${OPT:=defaults} $BOOT /mnt
 cp -a /boot/vmlinuz-* /boot/initrd.img-* /boot/config-* /boot/grub /mnt/
 umount /mnt
+sed -i '\#[[:space:]]/boot[[:space:]]#d' /etc/fstab
 echo "UUID=$(blkid -s UUID -o value $BOOT) /boot auto $OPT 0 2" \
     >> /etc/fstab
 '''
